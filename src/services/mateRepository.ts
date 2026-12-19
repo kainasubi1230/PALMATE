@@ -60,9 +60,6 @@ export function generateShareCode(): string {
 export function normalizeShareCode(input: string): string {
   const clean = input.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (clean.length === 6) return `${clean.slice(0, 3)}-${clean.slice(3, 6)}`;
-  if (clean.length === 9) {
-    return `${clean.slice(0, 3)}-${clean.slice(3, 6)}-${clean.slice(6, 9)}`;
-  }
   return clean;
 }
 

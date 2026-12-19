@@ -30,10 +30,10 @@ import { applyExpGain, calcMinigameExp } from './src/engine/progression';
 import { initSoundEngine } from './src/engine/soundEngine';
 import {
   fetchLatestPlayerMateFromDb,
-  generateShareCode,
   syncPlayerMateToDb,
   type DbSyncState,
 } from './src/services/mateRepository';
+import type { OnlineMatchSession } from './src/services/matchService';
 import { isSupabaseConfigured } from './src/services/supabaseClient';
 import {
   loadPalmateState,
@@ -78,6 +78,8 @@ export default function App() {
   stateRef.current = state;
   const [screen, setScreen] = useState<AppScreen>('TITLE');
   const [activeRival, setActiveRival] = useState<RivalRecord | null>(null);
+  const [activeOnlineSession, setActiveOnlineSession] =
+    useState<OnlineMatchSession | null>(null);
   const [dbSync, setDbSync] = useState<DbSyncState>(
     isSupabaseConfigured() ? 'SYNCING' : 'OFFLINE'
   );
@@ -177,7 +179,10 @@ export default function App() {
   const goHome = useCallback(() => setScreen('HOME'), []);
   const goScanSelf = useCallback(() => setScreen('SCAN_SELF'), []);
   const goScanRival = useCallback(() => setScreen('SCAN_RIVAL'), []);
-  const goVsMenu = useCallback(() => setScreen('VS_MENU'), []);
+  const goVsMenu = useCallback(() => {
+    setActiveOnlineSession(null);
+    setScreen('VS_MENU');
+  }, []);
   const navigateTo = useCallback((next: AppScreen) => setScreen(next), []);
   const handlePlayRandom = useCallback(() => {
     const pool = lastGameRef.current
@@ -262,10 +267,7 @@ export default function App() {
 
   const handleCompleteSelf = useCallback(
     (char: PalmateCharacter) => {
-      const prepared: PalmateCharacter = isSupabaseConfigured()
-        ? { ...char, code: generateShareCode() }
-        : char;
-      updateState((prev) => ({ ...prev, player: prepared }));
+      updateState((prev) => ({ ...prev, player: char }));
       setScreen('HOME');
     },
     [updateState]
@@ -287,6 +289,7 @@ export default function App() {
   const handleCompleteRival = useCallback(
     (rival: RivalRecord) => {
       addOrPromoteRival(rival);
+      setActiveOnlineSession(null);
       setActiveRival(rival);
       setScreen('BATTLE');
     },
@@ -296,7 +299,18 @@ export default function App() {
   const handleStartBattle = useCallback(
     (rival: RivalRecord, saveToList?: boolean) => {
       if (saveToList) addOrPromoteRival(rival);
+      setActiveOnlineSession(null);
       setActiveRival(rival);
+      setScreen('BATTLE');
+    },
+    [addOrPromoteRival]
+  );
+
+  const handleStartOnlineBattle = useCallback(
+    (session: OnlineMatchSession) => {
+      addOrPromoteRival(session.opponent);
+      setActiveOnlineSession(session);
+      setActiveRival(session.opponent);
       setScreen('BATTLE');
     },
     [addOrPromoteRival]
@@ -572,6 +586,7 @@ export default function App() {
           rivals={state.rivals}
           onScanRival={goScanRival}
           onStartBattle={handleStartBattle}
+          onStartOnlineBattle={handleStartOnlineBattle}
           onBack={goHome}
           onControlsChange={handleControlsChange}
         />
@@ -583,6 +598,7 @@ export default function App() {
         <BattleScreen
           player={state.player}
           rival={activeRival}
+          onlineSession={activeOnlineSession}
           onFinish={handleBattleFinish}
           onExit={goVsMenu}
           onControlsChange={handleControlsChange}

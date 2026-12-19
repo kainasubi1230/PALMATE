@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Keyboard,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -7,21 +8,28 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { LcdMatrix } from '../components/LcdMatrix';
 import {
   LcdActionButton,
-  LcdBox,
   LcdHeader,
   LcdSegmentedTabs,
 } from '../components/LcdUI';
 import type { DeckControls } from '../components/HandheldShell';
-import { createRivalFromCode } from '../engine/characterGenerator';
 import { TYPE_MARK } from '../engine/moves';
+import { playSfx } from '../engine/soundEngine';
 import { buildCharacterSprite } from '../engine/spriteRenderer';
 import {
-  fetchMateByIdFromDb,
-  fetchOnlineMatesFromDb,
-} from '../services/mateRepository';
+  cancelWaitingRoom,
+  enterRoomMatch,
+  normalizeRoomPin,
+  randomRoomPin,
+  startOnlineMatch,
+  subscribeToBattleRoom,
+  type MatchMode,
+  type OnlineMatchSession,
+} from '../services/matchService';
+import { fetchOnlineMatesFromDb } from '../services/mateRepository';
 import { isSupabaseConfigured } from '../services/supabaseClient';
 import {
   LCD,
@@ -38,29 +46,58 @@ interface VsMenuScreenProps {
   rivals: RivalRecord[];
   onScanRival: () => void;
   onStartBattle: (rival: RivalRecord, saveToList?: boolean) => void;
+  onStartOnlineBattle: (session: OnlineMatchSession) => void;
   onBack: () => void;
   onControlsChange: (controls: DeckControls) => void;
 }
 
-type VsTab = 'RIVALS' | 'CODE';
+type VsTab = 'ONLINE' | 'ROOM' | 'LOCAL';
+
+interface WaitingRoom {
+  roomId: string;
+  roomCode: string;
+  mode: MatchMode;
+}
 
 export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
   player,
   rivals,
   onScanRival,
   onStartBattle,
+  onStartOnlineBattle,
   onBack,
   onControlsChange,
 }) => {
-  const [tab, setTab] = useState<VsTab>('RIVALS');
+  const [tab, setTab] = useState<VsTab>('ONLINE');
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [codeInput, setCodeInput] = useState('');
-  const [codeErr, setCodeErr] = useState(false);
-  const [searching, setSearching] = useState(false);
-  const [dbPreview, setDbPreview] = useState<RivalRecord | null>(null);
+  const [roomPin, setRoomPin] = useState(() => randomRoomPin());
+  const [waiting, setWaiting] = useState<WaitingRoom | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
   const [onlineRivals, setOnlineRivals] = useState<RivalRecord[]>([]);
+  const [animFrame, setAnimFrame] = useState(0);
 
-  // Fetch recently synced real characters from Supabase DB when VS opens
+  const waitingRef = useRef<WaitingRoom | null>(null);
+  waitingRef.current = waiting;
+  const matchedRef = useRef(false);
+
+  // Sprite pulse while on ONLINE / ROOM tabs
+  useEffect(() => {
+    if (tab === 'LOCAL') return;
+    const id = setInterval(() => setAnimFrame((f) => (f + 1) % 2), 460);
+    return () => clearInterval(id);
+  }, [tab]);
+
+  // Cleanup any open waiting room if user leaves VS screen
+  useEffect(() => {
+    return () => {
+      if (waitingRef.current && !matchedRef.current) {
+        cancelWaitingRoom(waitingRef.current.roomId);
+      }
+    };
+  }, []);
+
+  // Load recent DB mates for LOCAL list tab
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
     let active = true;
@@ -72,8 +109,30 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
     };
   }, [player.id]);
 
-  // Merge DB mates + local scanned/starter rivals without duplicate share codes
-  const mergedRivals = React.useMemo(() => {
+  // Listen for guest joining our waiting room via Realtime + poll fallback
+  useEffect(() => {
+    if (!waiting) return;
+    matchedRef.current = false;
+    return subscribeToBattleRoom(waiting.roomId, (room) => {
+      if (room.status === 'active' && room.guest_snapshot && !matchedRef.current) {
+        matchedRef.current = true;
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        playSfx('birth');
+        const session: OnlineMatchSession = {
+          roomId: room.id,
+          roomCode: room.room_code,
+          mode: room.mode,
+          role: 'host',
+          opponent: room.guest_snapshot,
+          initialTurnSeed: room.turn_seed,
+        };
+        setWaiting(null);
+        onStartOnlineBattle(session);
+      }
+    });
+  }, [onStartOnlineBattle, waiting]);
+
+  const mergedRivals = useMemo(() => {
     const seen = new Set<string>();
     const out: RivalRecord[] = [];
     for (const rv of [...onlineRivals, ...rivals]) {
@@ -85,83 +144,121 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
     return out;
   }, [onlineRivals, rivals]);
 
-  // Live lookup by DB ID (6-char XXX-XXX) or fallback to offline 9-char code
-  useEffect(() => {
-    const clean = codeInput.replace(/[^A-Za-z0-9]/g, '');
-    if (clean.length !== 6 && clean.length !== 9) {
-      setDbPreview(null);
-      setSearching(false);
-      return;
+  const cancelSearch = useCallback(() => {
+    if (waitingRef.current) {
+      cancelWaitingRoom(waitingRef.current.roomId);
     }
+    setWaiting(null);
+    setBusy(false);
+    setErrMsg(null);
+  }, []);
 
-    let cancelled = false;
-    if (isSupabaseConfigured()) {
-      setSearching(true);
-      fetchMateByIdFromDb(clean).then((found) => {
-        if (cancelled) return;
-        setSearching(false);
-        if (found) {
-          setDbPreview(found);
-          setCodeErr(false);
-        } else if (clean.length === 9) {
-          setDbPreview(createRivalFromCode(clean));
-        } else {
-          setDbPreview(null);
-        }
+  const handleStartOnline = useCallback(async () => {
+    if (busy || waiting) return;
+    setErrMsg(null);
+    setBusy(true);
+    playSfx('scan');
+
+    const res = await startOnlineMatch(player);
+    setBusy(false);
+
+    if (res.kind === 'matched') {
+      matchedRef.current = true;
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      playSfx('birth');
+      onStartOnlineBattle(res.session);
+    } else if (res.kind === 'waiting') {
+      setWaiting({
+        roomId: res.roomId,
+        roomCode: res.roomCode,
+        mode: res.mode,
       });
-    } else if (clean.length === 9) {
-      setDbPreview(createRivalFromCode(clean));
     } else {
-      setDbPreview(null);
+      playSfx('miss');
+      setErrMsg(res.message);
     }
+  }, [busy, onStartOnlineBattle, player, waiting]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [codeInput]);
-
-  const handleSubmitCode = useCallback(async () => {
-    if (dbPreview) {
-      setCodeErr(false);
-      onStartBattle(dbPreview, true);
+  const handleEnterRoom = useCallback(async () => {
+    if (busy || waiting) return;
+    Keyboard.dismiss();
+    const clean = normalizeRoomPin(roomPin);
+    if (clean.length < 2) {
+      playSfx('miss');
+      setErrMsg('PIN 2-6');
       return;
     }
-    const clean = codeInput.replace(/[^A-Za-z0-9]/g, '');
-    if (isSupabaseConfigured() && (clean.length === 6 || clean.length === 9)) {
-      setSearching(true);
-      const found = await fetchMateByIdFromDb(clean);
-      setSearching(false);
-      if (found) {
-        setCodeErr(false);
-        onStartBattle(found, true);
-        return;
-      }
+    setErrMsg(null);
+    setBusy(true);
+    playSfx('scan');
+
+    const res = await enterRoomMatch(player, clean);
+    setBusy(false);
+
+    if (res.kind === 'matched') {
+      matchedRef.current = true;
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      playSfx('birth');
+      onStartOnlineBattle(res.session);
+    } else if (res.kind === 'waiting') {
+      setWaiting({
+        roomId: res.roomId,
+        roomCode: res.roomCode,
+        mode: res.mode,
+      });
+    } else {
+      playSfx('miss');
+      setErrMsg(res.message);
     }
-    setCodeErr(true);
-  }, [codeInput, dbPreview, onStartBattle]);
+  }, [busy, onStartOnlineBattle, player, roomPin, waiting]);
 
   const handleCycleRival = useCallback(() => {
     if (mergedRivals.length === 0) return;
     setSelectedIdx((i) => (i + 1) % mergedRivals.length);
   }, [mergedRivals.length]);
 
-  const handleFightSelected = useCallback(() => {
-    if (tab === 'CODE') {
-      handleSubmitCode();
-      return;
-    }
+  const handleFightLocal = useCallback(() => {
     const target = mergedRivals[selectedIdx];
     if (target) onStartBattle(target, false);
-  }, [handleSubmitCode, mergedRivals, onStartBattle, selectedIdx, tab]);
+  }, [mergedRivals, onStartBattle, selectedIdx]);
+
+  const cycleTab = useCallback(() => {
+    if (waiting) return;
+    setErrMsg(null);
+    setTab((cur) =>
+      cur === 'ONLINE' ? 'ROOM' : cur === 'ROOM' ? 'LOCAL' : 'ONLINE'
+    );
+  }, [waiting]);
 
   useEffect(() => {
-    if (tab === 'CODE') {
+    if (waiting) {
       onControlsChange({
-        leftLabel: 'SCAN',
-        centerLabel: 'FIGHT',
+        leftLabel: '',
+        centerLabel: '...',
+        rightLabel: 'CANCEL',
+        onRight: cancelSearch,
+      });
+      return;
+    }
+
+    if (tab === 'ONLINE') {
+      onControlsChange({
+        leftLabel: 'TAB',
+        centerLabel: 'MATCH',
         rightLabel: 'BACK',
-        onLeft: onScanRival,
-        onCenter: handleSubmitCode,
+        onLeft: cycleTab,
+        onCenter: handleStartOnline,
+        centerDisabled: busy,
+        onRight: onBack,
+      });
+    } else if (tab === 'ROOM') {
+      onControlsChange({
+        leftLabel: 'TAB',
+        centerLabel: 'GO',
+        rightLabel: 'BACK',
+        onLeft: cycleTab,
+        onCenter: handleEnterRoom,
+        centerDisabled: busy,
         onRight: onBack,
       });
     } else {
@@ -170,117 +267,190 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
         centerLabel: 'FIGHT',
         rightLabel: 'BACK',
         onLeft: handleCycleRival,
-        onCenter: handleFightSelected,
+        onCenter: handleFightLocal,
         onRight: onBack,
       });
     }
   }, [
+    busy,
+    cancelSearch,
+    cycleTab,
     handleCycleRival,
-    handleFightSelected,
-    handleSubmitCode,
+    handleEnterRoom,
+    handleFightLocal,
+    handleStartOnline,
     onBack,
     onControlsChange,
-    onScanRival,
     tab,
+    waiting,
   ]);
+
+  const mySprite = useMemo(
+    () =>
+      buildCharacterSprite(
+        player.genes,
+        waiting
+          ? animFrame === 0
+            ? 'idle1'
+            : 'idle2'
+          : animFrame === 0
+            ? 'idle1'
+            : 'happy',
+        player.palmSigil
+      ),
+    [animFrame, player.genes, player.palmSigil, waiting]
+  );
+
+  // Full waiting screen while ONLINE or ROOM is searching for an opponent
+  if (waiting) {
+    return (
+      <View style={styles.root}>
+        <LcdHeader
+          left={waiting.mode === 'room' ? 'ROOM' : 'ONLINE'}
+          right="● LIVE"
+        />
+
+        <View style={styles.waitBody}>
+          {waiting.mode === 'room' ? (
+            <View style={styles.roomBanner}>
+              <Text style={styles.roomBannerLabel}>PIN</Text>
+              <Text style={styles.roomBannerCode}>{waiting.roomCode}</Text>
+            </View>
+          ) : null}
+
+          <LcdMatrix grid={mySprite} pixelSize={SPRITE_PX.battle} gap={0.5} />
+
+          <Text style={styles.waitTitle}>
+            {waiting.mode === 'room'
+              ? `WAIT${animFrame === 0 ? '..' : '...'}`
+              : `SEARCH${animFrame === 0 ? '..' : '...'}`}
+          </Text>
+
+          <LcdActionButton label="CANCEL" onPress={cancelSearch} />
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.root}>
-      <LcdHeader left="VS" right={`${mergedRivals.length}`} />
+      <LcdHeader left="VS" right={isSupabaseConfigured() ? '● DB' : 'LOCAL'} />
 
       <View style={styles.body}>
-        <LcdActionButton
-          label="+ SCAN HAND"
-          inverted
-          onPress={onScanRival}
-        />
-
         <LcdSegmentedTabs
           items={[
-            { key: 'RIVALS', label: 'LIST' },
-            { key: 'CODE', label: 'ID' },
+            { key: 'ONLINE', label: 'ONLINE' },
+            { key: 'ROOM', label: 'ROOM' },
+            { key: 'LOCAL', label: 'LOCAL' },
           ]}
           activeKey={tab}
-          onSelect={setTab}
+          onSelect={(next) => {
+            playSfx('btn');
+            setErrMsg(null);
+            setTab(next);
+          }}
         />
 
-        {tab === 'RIVALS' ? (
-          <ScrollView style={styles.list} showsVerticalScrollIndicator={false}>
-            {mergedRivals.map((rv, idx) => {
-              const active = idx === selectedIdx;
-              const miniSprite = buildCharacterSprite(rv.genes, 'idle1', rv.palmSigil);
-              return (
-                <Pressable
-                  key={rv.id}
-                  style={[styles.rivalRow, active && styles.rivalRowActive]}
-                  onPress={() => {
-                    setSelectedIdx(idx);
-                    onStartBattle(rv, false);
-                  }}
-                >
-                  <View style={styles.rivalLeft}>
-                    <Text style={[styles.cursor, active && styles.textInv]}>
-                      {active ? '▶' : ' '}
-                    </Text>
-                    <LcdMatrix
-                      grid={miniSprite}
-                      pixelSize={SPRITE_PX.mini}
-                      gap={0}
-                      inkColor={active ? LCD.screenBg : LCD.screenInk}
-                      midColor={active ? LCD.screenBg : LCD.screenMid}
-                    />
-                    <Text style={[styles.rivalName, active && styles.textInv]}>
-                      {rv.name}
-                    </Text>
-                  </View>
-                  <Text style={[styles.rivalHp, active && styles.textInv]}>
-                    {rv.source === 'db' ? '● ' : ''}
-                    {TYPE_MARK[rv.archetype]} HP{rv.stats.hp}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        ) : (
-          <View style={styles.codePane}>
-            <TextInput
-              style={styles.codeInput}
-              value={codeInput}
-              onChangeText={(v) => {
-                setCodeInput(v.toUpperCase());
-                setCodeErr(false);
-              }}
-              placeholder={isSupabaseConfigured() ? 'XXX-XXX' : 'XXX-XXX-XXX'}
-              placeholderTextColor={LCD.screenMid}
-              autoCapitalize="characters"
-              autoCorrect={false}
-              maxLength={11}
-              returnKeyType="go"
-              onSubmitEditing={handleSubmitCode}
+        {tab === 'ONLINE' ? (
+          <View style={styles.matchPane}>
+            <LcdMatrix grid={mySprite} pixelSize={SPRITE_PX.hero} gap={0.6} />
+            <LcdActionButton
+              label={busy ? '...' : '▶ AUTO MATCH'}
+              inverted
+              onPress={handleStartOnline}
+              style={styles.bigBtn}
             />
-            {searching ? (
-              <Text style={styles.codeHint}>...</Text>
-            ) : dbPreview ? (
-              <LcdBox style={styles.decodedBox}>
-                <LcdMatrix
-                  grid={buildCharacterSprite(
-                    dbPreview.genes,
-                    'idle1',
-                    dbPreview.palmSigil
-                  )}
-                  pixelSize={2.8}
-                  gap={0.3}
-                />
-                <View>
-                  <Text style={styles.rivalName}>{dbPreview.name}</Text>
-                  <Text style={styles.rivalSub}>
-                    {TYPE_MARK[dbPreview.archetype]} HP{dbPreview.stats.hp} ATK{dbPreview.stats.atk}
-                  </Text>
-                </View>
-              </LcdBox>
-            ) : codeErr ? (
-              <Text style={styles.codeHint}>✕ NOT FOUND</Text>
-            ) : null}
+            {errMsg ? <Text style={styles.errText}>✕ {errMsg}</Text> : null}
+          </View>
+        ) : tab === 'ROOM' ? (
+          <Pressable style={styles.matchPane} onPress={Keyboard.dismiss}>
+            <LcdMatrix grid={mySprite} pixelSize={SPRITE_PX.card} gap={0.45} />
+
+            <View style={styles.pinRow}>
+              <TextInput
+                style={styles.pinInput}
+                value={roomPin}
+                onChangeText={(v) => {
+                  setRoomPin(normalizeRoomPin(v));
+                  setErrMsg(null);
+                }}
+                placeholder="0000"
+                placeholderTextColor={LCD.screenMid}
+                keyboardType="number-pad"
+                autoCapitalize="characters"
+                autoCorrect={false}
+                maxLength={6}
+                returnKeyType="go"
+                onSubmitEditing={handleEnterRoom}
+                selectionColor={LCD.screenInk}
+              />
+              <Pressable
+                style={styles.rndBtn}
+                onPress={() => {
+                  playSfx('btn');
+                  setRoomPin(randomRoomPin());
+                }}
+              >
+                <Text style={styles.rndText}>RND</Text>
+              </Pressable>
+            </View>
+
+            <LcdActionButton
+              label={busy ? '...' : '▶ ENTER ROOM'}
+              inverted
+              onPress={handleEnterRoom}
+              style={styles.bigBtn}
+            />
+            {errMsg ? <Text style={styles.errText}>✕ {errMsg}</Text> : null}
+          </Pressable>
+        ) : (
+          <View style={styles.localPane}>
+            <LcdActionButton
+              label="+ SCAN HAND"
+              inverted
+              onPress={onScanRival}
+            />
+
+            <ScrollView style={styles.list} showsVerticalScrollIndicator={false}>
+              {mergedRivals.map((rv, idx) => {
+                const active = idx === selectedIdx;
+                const miniSprite = buildCharacterSprite(
+                  rv.genes,
+                  'idle1',
+                  rv.palmSigil
+                );
+                return (
+                  <Pressable
+                    key={rv.id}
+                    style={[styles.rivalRow, active && styles.rivalRowActive]}
+                    onPress={() => {
+                      setSelectedIdx(idx);
+                      onStartBattle(rv, false);
+                    }}
+                  >
+                    <View style={styles.rivalLeft}>
+                      <Text style={[styles.cursor, active && styles.textInv]}>
+                        {active ? '▶' : ' '}
+                      </Text>
+                      <LcdMatrix
+                        grid={miniSprite}
+                        pixelSize={SPRITE_PX.mini}
+                        gap={0}
+                        inkColor={active ? LCD.screenBg : LCD.screenInk}
+                        midColor={active ? LCD.screenBg : LCD.screenMid}
+                      />
+                      <Text style={[styles.rivalName, active && styles.textInv]}>
+                        {rv.name}
+                      </Text>
+                    </View>
+                    <Text style={[styles.rivalHp, active && styles.textInv]}>
+                      {rv.source === 'db' ? '● ' : ''}
+                      {TYPE_MARK[rv.archetype]} HP{rv.stats.hp}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
           </View>
         )}
       </View>
@@ -295,6 +465,92 @@ const styles = StyleSheet.create({
   body: {
     flex: 1,
     padding: LCD_SPACE.md,
+    gap: LCD_SPACE.sm,
+  },
+  matchPane: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    paddingVertical: LCD_SPACE.sm,
+  },
+  waitBody: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    padding: LCD_SPACE.lg,
+  },
+  roomBanner: {
+    borderWidth: LCD_BORDER,
+    borderColor: LCD.screenInk,
+    paddingHorizontal: 18,
+    paddingVertical: 6,
+    alignItems: 'center',
+    gap: 2,
+  },
+  roomBannerLabel: {
+    fontFamily: MONO_FONT,
+    fontSize: LCD_TYPE.xs,
+    fontWeight: '700',
+    letterSpacing: 2,
+    color: LCD.screenMid,
+  },
+  roomBannerCode: {
+    fontFamily: MONO_FONT,
+    fontSize: LCD_TYPE.xl,
+    fontWeight: '700',
+    letterSpacing: 6,
+    color: LCD.screenInk,
+  },
+  waitTitle: {
+    fontFamily: MONO_FONT,
+    fontSize: LCD_TYPE.md,
+    fontWeight: '700',
+    letterSpacing: 2,
+    color: LCD.screenInk,
+  },
+  pinRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: LCD_SPACE.sm,
+  },
+  pinInput: {
+    fontFamily: MONO_FONT,
+    fontSize: LCD_TYPE.xl,
+    fontWeight: '700',
+    letterSpacing: 6,
+    color: LCD.screenInk,
+    borderWidth: LCD_BORDER,
+    borderColor: LCD.screenInk,
+    paddingHorizontal: LCD_SPACE.md,
+    paddingVertical: 6,
+    minWidth: 138,
+    textAlign: 'center',
+  },
+  rndBtn: {
+    borderWidth: LCD_BORDER,
+    borderColor: LCD.screenInk,
+    paddingHorizontal: 10,
+    paddingVertical: 11,
+  },
+  rndText: {
+    fontFamily: MONO_FONT,
+    fontSize: LCD_TYPE.xs,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: LCD.screenInk,
+  },
+  bigBtn: {
+    minWidth: 184,
+    paddingVertical: 10,
+  },
+  errText: {
+    fontFamily: MONO_FONT,
+    fontSize: LCD_TYPE.xs,
+    fontWeight: '700',
+    color: LCD.screenInk,
+  },
+  localPane: {
+    flex: 1,
     gap: LCD_SPACE.sm,
   },
   list: {
@@ -330,12 +586,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: LCD.screenInk,
   },
-  rivalSub: {
-    fontFamily: MONO_FONT,
-    fontSize: LCD_TYPE.xs,
-    fontWeight: '700',
-    color: LCD.screenMid,
-  },
   rivalHp: {
     fontFamily: MONO_FONT,
     fontSize: LCD_TYPE.sm,
@@ -345,44 +595,4 @@ const styles = StyleSheet.create({
   textInv: {
     color: LCD.screenBg,
   },
-  textInvMuted: {
-    color: LCD.screenGhost,
-  },
-  codePane: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: LCD_SPACE.md,
-  },
-  codePrompt: {
-    fontFamily: MONO_FONT,
-    fontSize: LCD_TYPE.sm,
-    fontWeight: '700',
-    color: LCD.screenInk,
-  },
-  codeInput: {
-    fontFamily: MONO_FONT,
-    fontSize: LCD_TYPE.lg,
-    fontWeight: '700',
-    letterSpacing: 3,
-    color: LCD.screenInk,
-    borderWidth: LCD_BORDER,
-    borderColor: LCD.screenInk,
-    paddingHorizontal: LCD_SPACE.md,
-    paddingVertical: LCD_SPACE.sm,
-    minWidth: 196,
-    textAlign: 'center',
-  },
-  decodedBox: {
-    flexDirection: 'row',
-    gap: LCD_SPACE.md,
-    padding: LCD_SPACE.sm,
-  },
-  codeHint: {
-    fontFamily: MONO_FONT,
-    fontSize: LCD_TYPE.xs,
-    fontWeight: '700',
-    color: LCD.screenMid,
-  },
 });
-

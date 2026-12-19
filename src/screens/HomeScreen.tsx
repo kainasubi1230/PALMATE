@@ -32,6 +32,14 @@ interface HomeScreenProps {
 }
 
 type DockAction = 'PLAY' | 'VS' | 'HOME' | 'DATA' | 'SCAN';
+type SleepState = 'AWAKE' | 'SLEEPING' | 'WAKING';
+type FxIcon = 'heart' | 'star' | 'note' | 'bang' | 'question' | 'dizzy1' | 'dizzy2' | 'dots';
+
+interface DroppedTrinket {
+  id: number;
+  icon: 'star' | 'heart' | 'trophy';
+  offsetX: number;
+}
 
 const DOCK_ITEMS: Array<{
   id: DockAction;
@@ -48,6 +56,7 @@ const DOCK_ITEMS: Array<{
 const HOME_DOCK_INDEX = 2;
 const GYRO_SPRITE_PX = 4.6;
 const GYRO_SPRITE_HALF = (24 * (GYRO_SPRITE_PX + 0.5)) / 2;
+const TRINKET_POOL: Array<DroppedTrinket['icon']> = ['star', 'heart', 'trophy'];
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -65,12 +74,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [walkOffset, setWalkOffset] = useState(0);
   const [bobY, setBobY] = useState(0);
   const [facingLeft, setFacingLeft] = useState(false);
-  const [bubble, setBubble] = useState<string | null>(null);
+  const [bubble, setBubble] = useState<FxIcon | null>(null);
   const [happyLock, setHappyLock] = useState(false);
 
   // GYRO tilt-slide sandbox mode
   const [gyroOn, setGyroOn] = useState(false);
   const [slidePos, setSlidePos] = useState({ x: 0, y: 0, rot: 0 });
+
+  // Face-down SLEEP mode (dark inverted screen + slow Zzz + groggy wake-up)
+  const [sleepState, setSleepState] = useState<SleepState>('AWAKE');
+  const [zzzPhase, setZzzPhase] = useState(0);
+
+  // SHAKE dizzy reaction + dropped pixel trinkets
+  const [shiverX, setShiverX] = useState(0);
+  const [trinkets, setTrinkets] = useState<DroppedTrinket[]>([]);
+
   const stageSizeRef = useRef({ w: 260, h: 280 });
   const physRef = useRef({
     x: 0,
@@ -83,6 +101,27 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   });
   const happyLockRef = useRef(false);
   happyLockRef.current = happyLock;
+  const sleepRef = useRef<SleepState>('AWAKE');
+  sleepRef.current = sleepState;
+  const faceDownTicksRef = useRef(0);
+  const wakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shakeLockUntilRef = useRef(0);
+  const nextTrinketIdRef = useRef(1);
+  const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  const scheduleTimer = useCallback((fn: () => void, ms: number) => {
+    const id = setTimeout(fn, ms);
+    timersRef.current.push(id);
+    return id;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (wakeTimerRef.current) clearTimeout(wakeTimerRef.current);
+      for (const t of timersRef.current) clearTimeout(t);
+      timersRef.current = [];
+    };
+  }, []);
 
   const handleStageLayout = useCallback((e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
@@ -112,16 +151,83 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     });
   }, []);
 
-  // Heartbeat idle & autonomous walk (wander paused while GYRO is ON)
+  const triggerShakeReaction = useCallback(() => {
+    const now = Date.now();
+    if (now < shakeLockUntilRef.current || sleepRef.current === 'SLEEPING') return;
+    shakeLockUntilRef.current = now + 1100;
+
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    playSfx('miss');
+    setPose('hit');
+    setBubble('dizzy1');
+
+    // Quick retro shiver keyframes + alternating spinning pixel stars
+    const offsets = [-8, 8, -6, 6, -3, 3, 0];
+    offsets.forEach((dx, idx) => {
+      scheduleTimer(() => {
+        setShiverX(dx);
+        setBubble(idx % 2 === 0 ? 'dizzy1' : 'dizzy2');
+      }, idx * 65);
+    });
+
+    // Drop a cute pixel trinket onto the stage!
+    scheduleTimer(() => {
+      playSfx('coin');
+      const icon = TRINKET_POOL[Math.floor(Math.random() * TRINKET_POOL.length)];
+      const offsetX = Math.round((Math.random() - 0.5) * 140);
+      const id = nextTrinketIdRef.current++;
+      setTrinkets((prev) => [...prev.slice(-2), { id, icon, offsetX }]);
+      scheduleTimer(() => {
+        setTrinkets((prev) => prev.filter((item) => item.id !== id));
+      }, 4500);
+    }, 220);
+
+    scheduleTimer(() => {
+      if (!happyLockRef.current && sleepRef.current === 'AWAKE') {
+        setPose('idle1');
+        setBubble((cur) => (cur === 'dizzy1' || cur === 'dizzy2' ? null : cur));
+      }
+    }, 780);
+  }, [scheduleTimer]);
+
+  const collectTrinket = useCallback(
+    (id: number) => {
+      setTrinkets((prev) => prev.filter((item) => item.id !== id));
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      playSfx('pet');
+      setHappyLock(true);
+      setPose('happy');
+      setBubble('heart');
+      onPet();
+      scheduleTimer(() => {
+        setHappyLock(false);
+        if (sleepRef.current === 'AWAKE') {
+          setPose('idle1');
+          setBubble(null);
+        }
+      }, 800);
+    },
+    [onPet, scheduleTimer]
+  );
+
+  // Heartbeat idle, slow Zzz sleep breath, and autonomous walk
   useEffect(() => {
     const motion = character.motionStyle;
     const bpm = character.bio?.bpm ?? 72;
-    const halfBeatMs = Math.max(240, Math.min(680, Math.round(30000 / bpm)));
+    const baseHalfBeat = Math.max(240, Math.min(680, Math.round(30000 / bpm)));
+    const tickMs = sleepState === 'SLEEPING' ? Math.round(baseHalfBeat * 1.6) : baseHalfBeat;
 
     const tick = setInterval(() => {
       setBeatPulse((b) => !b);
-      if (happyLockRef.current) return;
+      if (sleepRef.current === 'SLEEPING') {
+        setZzzPhase((z) => (z + 1) % 3);
+        setPose((p) => (p === 'idle1' ? 'idle2' : 'idle1'));
+        return;
+      }
+      if (happyLockRef.current || sleepRef.current === 'WAKING') return;
+      if (Date.now() < shakeLockUntilRef.current) return;
       if (gyroOn && Date.now() < physRef.current.bonkLockUntil) return;
+
       setPose((p) => {
         const next = p === 'idle1' ? 'idle2' : 'idle1';
         if (!gyroOn) {
@@ -131,14 +237,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         }
         return next;
       });
-    }, halfBeatMs);
+    }, tickMs);
 
-    if (gyroOn) {
+    if (gyroOn || sleepState !== 'AWAKE') {
       return () => clearInterval(tick);
     }
 
     const wander = setInterval(() => {
-      if (happyLockRef.current) return;
+      if (
+        happyLockRef.current ||
+        sleepRef.current !== 'AWAKE' ||
+        Date.now() < shakeLockUntilRef.current
+      ) {
+        return;
+      }
       if (motion === 'QUIRK' && Math.random() < 0.45) {
         setFacingLeft((f) => !f);
       } else {
@@ -150,16 +262,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         });
       }
       if (Math.random() < 0.3) {
-        const syms =
+        const syms: FxIcon[] =
           motion === 'QUIRK'
-            ? ['?', '!', '♪', '…']
+            ? ['question', 'bang', 'note', 'dots']
             : motion === 'BOUNCE'
-              ? ['♪', '!', '★']
+              ? ['note', 'bang', 'star']
               : motion === 'FLOAT'
-                ? ['…', '•', '♪']
-                : ['•', '!', '♪'];
+                ? ['dots', 'note', 'star']
+                : ['dots', 'bang', 'note'];
         setBubble(syms[Math.floor(Math.random() * syms.length)]);
-        setTimeout(() => setBubble(null), 1100);
+        scheduleTimer(() => setBubble(null), 1100);
       }
     }, motion === 'BOUNCE' ? 1900 : 2400);
 
@@ -167,29 +279,79 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       clearInterval(tick);
       clearInterval(wander);
     };
-  }, [character.bio?.bpm, character.motionStyle, gyroOn]);
+  }, [character.bio?.bpm, character.motionStyle, gyroOn, scheduleTimer, sleepState]);
 
-  // GYRO tilt-slide gravity physics loop
+  // Unified Accelerometer sensor: GYRO slide + Face-Down SLEEP + SHAKE drop
   useEffect(() => {
-    if (!gyroOn) return;
     let mounted = true;
-    Accelerometer.setUpdateInterval(33);
+    const intervalMs = gyroOn ? 33 : 90;
+    const faceDownNeeded = gyroOn ? 12 : 4; // ~360-400ms continuous face-down
+    Accelerometer.setUpdateInterval(intervalMs);
 
-    const sub = Accelerometer.addListener(({ x, y }) => {
+    const sub = Accelerometer.addListener(({ x, y, z }) => {
       if (!mounted) return;
-      const p = physRef.current;
 
-      // Auto-calibrate resting pitch angle on first sample
+      // 1. Face-down SLEEP detector (screen pointing downward -> z > +0.72)
+      if (z > 0.72) {
+        faceDownTicksRef.current += 1;
+        if (wakeTimerRef.current) {
+          clearTimeout(wakeTimerRef.current);
+          wakeTimerRef.current = null;
+        }
+        if (faceDownTicksRef.current >= faceDownNeeded && sleepRef.current !== 'SLEEPING') {
+          sleepRef.current = 'SLEEPING';
+          setSleepState('SLEEPING');
+          setBubble(null);
+          playSfx('pulse');
+        }
+        return;
+      }
+
+      faceDownTicksRef.current = 0;
+
+      // Linger in dark sleep for 650ms as phone is lifted so user sees Zzz, then wake groggily!
+      if (sleepRef.current === 'SLEEPING' && z < 0.45 && !wakeTimerRef.current) {
+        wakeTimerRef.current = setTimeout(() => {
+          wakeTimerRef.current = null;
+          if (!mounted || sleepRef.current !== 'SLEEPING') return;
+          sleepRef.current = 'WAKING';
+          setSleepState('WAKING');
+          setPose('idle2');
+          setBubble('question');
+          playSfx('btn');
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+          scheduleTimer(() => {
+            if (!mounted) return;
+            sleepRef.current = 'AWAKE';
+            setSleepState('AWAKE');
+            setPose('idle1');
+            setBubble((cur) => (cur === 'question' ? null : cur));
+          }, 900);
+        }, 650);
+        return;
+      }
+
+      if (sleepRef.current === 'SLEEPING') return;
+
+      // 2. SHAKE detector (brisk acceleration spike)
+      const mag = Math.hypot(x, y, z);
+      if (mag > 2.1) {
+        triggerShakeReaction();
+      }
+
+      // 3. GYRO tilt-slide physics (only while GYRO ON)
+      if (!gyroOn) return;
+
+      const p = physRef.current;
       if (p.baseY === null) {
         p.baseY = clamp(y, -0.82, -0.15);
       }
 
       const rawTx = x;
-      const rawTy = -(y - p.baseY); // tilt bottom down -> +y (down), top down -> -y (up)
+      const rawTy = -(y - p.baseY);
       const tx = Math.abs(rawTx) < 0.07 ? 0 : rawTx;
       const ty = Math.abs(rawTy) < 0.07 ? 0 : rawTy;
 
-      // Slippery "ずるずる" sliding friction & gentle acceleration
       p.vx = clamp(p.vx * 0.9 + tx * 2.15, -14, 14);
       p.vy = clamp(p.vy * 0.9 + ty * 2.15, -14, 14);
 
@@ -231,10 +393,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         p.bonkLockUntil = now + 240;
         if (!happyLockRef.current) {
           setPose('hit');
-          setBubble('!');
-          setTimeout(() => {
+          setBubble('bang');
+          scheduleTimer(() => {
             if (!mounted) return;
-            setBubble((cur) => (cur === '!' ? null : cur));
+            setBubble((cur) => (cur === 'bang' ? null : cur));
           }, 320);
         }
         playSfx('pulse');
@@ -249,21 +411,30 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       mounted = false;
       sub.remove();
     };
-  }, [gyroOn]);
+  }, [gyroOn, scheduleTimer, triggerShakeReaction]);
 
   const triggerPet = useCallback(() => {
+    if (sleepRef.current === 'SLEEPING') {
+      // Gentle tap wakes the sleeping mate immediately
+      sleepRef.current = 'AWAKE';
+      setSleepState('AWAKE');
+      setBubble('question');
+      playSfx('btn');
+      scheduleTimer(() => setBubble((cur) => (cur === 'question' ? null : cur)), 700);
+      return;
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     playSfx('pet');
     setHappyLock(true);
     setPose('happy');
-    setBubble('♥');
+    setBubble('heart');
     onPet();
-    setTimeout(() => {
+    scheduleTimer(() => {
       setHappyLock(false);
       setPose('idle1');
       setBubble(null);
     }, 900);
-  }, [onPet]);
+  }, [onPet, scheduleTimer]);
 
   const activateDock = useCallback(
     (action: DockAction) => {
@@ -307,7 +478,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     });
   }, [moveLeft, moveRight, onControlsChange, openSelected, selectedDock]);
 
+  const isSleeping = sleepState === 'SLEEPING';
   const sprite = buildCharacterSprite(character.genes, pose, character.palmSigil);
+  const sleepIcon = zzzPhase === 0 ? 'sleep1' : zzzPhase === 1 ? 'sleep2' : 'sleep3';
 
   return (
     <View style={styles.root}>
@@ -349,47 +522,98 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       />
 
       <Pressable
-        style={styles.stage}
+        style={[styles.stage, isSleeping && styles.stageNight]}
         onPress={triggerPet}
         onLayout={handleStageLayout}
       >
-        {!gyroOn ? (
+        {isSleeping ? (
+          <View style={styles.moonSlot}>
+            <LcdMatrix
+              grid={LCD_ICONS.moon}
+              pixelSize={2.6}
+              gap={0.3}
+              inkColor={LCD.screenBg}
+              midColor={LCD.screenMid}
+            />
+          </View>
+        ) : null}
+
+        {!gyroOn || isSleeping ? (
           <View style={styles.bubbleSlot}>
-            {bubble ? <Text style={styles.bubbleText}>{bubble}</Text> : null}
+            {isSleeping ? (
+              <LcdMatrix
+                grid={LCD_ICONS[sleepIcon]}
+                pixelSize={2.8}
+                gap={0.3}
+                inkColor={LCD.screenBg}
+                midColor={LCD.screenMid}
+              />
+            ) : bubble ? (
+              <LcdMatrix
+                grid={LCD_ICONS[bubble]}
+                pixelSize={2.8}
+                gap={0.3}
+              />
+            ) : null}
           </View>
         ) : null}
 
         <View
           style={[
             styles.spriteHolder,
-            gyroOn
+            gyroOn && !isSleeping
               ? {
                   transform: [
-                    { translateX: slidePos.x },
+                    { translateX: slidePos.x + shiverX },
                     { translateY: slidePos.y },
                     { rotate: `${slidePos.rot}deg` },
                   ],
                 }
               : {
                   transform: [
-                    { translateX: walkOffset * 26 },
-                    { translateY: bobY },
+                    { translateX: (isSleeping ? 0 : walkOffset * 26) + shiverX },
+                    { translateY: isSleeping ? 10 : bobY },
                   ],
                 },
           ]}
         >
-          {gyroOn && bubble ? (
-            <Text style={styles.gyroBubble}>{bubble}</Text>
+          {gyroOn && !isSleeping && bubble ? (
+            <View style={styles.gyroBubble}>
+              <LcdMatrix grid={LCD_ICONS[bubble]} pixelSize={2.4} gap={0.25} />
+            </View>
           ) : null}
           <LcdMatrix
             grid={sprite}
-            pixelSize={gyroOn ? GYRO_SPRITE_PX : SPRITE_PX.hero}
-            gap={gyroOn ? 0.5 : 0.7}
+            pixelSize={gyroOn && !isSleeping ? GYRO_SPRITE_PX : SPRITE_PX.hero}
+            gap={gyroOn && !isSleeping ? 0.5 : 0.7}
             flipX={facingLeft}
+            inkColor={isSleeping ? LCD.screenBg : LCD.screenInk}
+            midColor={isSleeping ? LCD.screenMid : LCD.screenMid}
           />
         </View>
 
-        {!gyroOn ? <View style={styles.groundLine} /> : null}
+        {/* Dropped trinkets from SHAKE */}
+        {!isSleeping && trinkets.length > 0 ? (
+          <View style={styles.trinketLayer} pointerEvents="box-none">
+            {trinkets.map((t) => (
+              <Pressable
+                key={t.id}
+                style={[
+                  styles.trinketItem,
+                  { transform: [{ translateX: t.offsetX }] },
+                ]}
+                onPress={() => collectTrinket(t.id)}
+                hitSlop={10}
+              >
+                <LcdMatrix grid={LCD_ICONS[t.icon]} pixelSize={2.6} gap={0.3} />
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+
+        {!gyroOn || isSleeping ? (
+          <View style={[styles.groundLine, isSleeping && styles.groundLineNight]} />
+        ) : null}
       </Pressable>
 
       <View style={styles.dock}>
@@ -487,35 +711,49 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'hidden',
   },
+  stageNight: {
+    backgroundColor: LCD.screenInk,
+  },
+  moonSlot: {
+    position: 'absolute',
+    top: 12,
+    right: 12,
+  },
   bubbleSlot: {
-    height: 24,
+    height: 28,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  bubbleText: {
-    fontFamily: MONO_FONT,
-    fontSize: LCD_TYPE.lg,
-    fontWeight: '700',
-    color: LCD.screenInk,
-  },
   gyroBubble: {
     position: 'absolute',
-    top: -18,
+    top: -22,
     alignSelf: 'center',
-    fontFamily: MONO_FONT,
-    fontSize: LCD_TYPE.md,
-    fontWeight: '700',
-    color: LCD.screenInk,
   },
   spriteHolder: {
     paddingVertical: LCD_SPACE.sm,
     alignItems: 'center',
+  },
+  trinketLayer: {
+    position: 'absolute',
+    bottom: 22,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+  },
+  trinketItem: {
+    position: 'absolute',
+    padding: 4,
   },
   groundLine: {
     width: '72%',
     height: 2,
     backgroundColor: LCD.screenMid,
     marginTop: LCD_SPACE.md,
+  },
+  groundLineNight: {
+    backgroundColor: LCD.screenBg,
   },
   dock: {
     height: LCD_LAYOUT.dockH,

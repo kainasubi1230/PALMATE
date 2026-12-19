@@ -5,7 +5,7 @@ import {
   BODY_STYLES,
   createStarterRivals,
   deriveTraitsFromGenes,
-  encodeGenes,
+  generateMateId,
   MOTION_STYLES,
   statsFromGenes,
 } from '../engine/characterGenerator';
@@ -114,7 +114,10 @@ function normalizeCharacter(raw: unknown): PalmateCharacter | null {
   return {
     id: typeof r.id === 'string' ? r.id : `pm_${Date.now()}`,
     name: typeof r.name === 'string' ? r.name : 'パルト',
-    code: typeof r.code === 'string' && r.code.length >= 6 ? r.code : encodeGenes(genes),
+    code:
+      typeof r.code === 'string' && r.code.replace(/[^A-Za-z0-9]/g, '').length === 6
+        ? r.code
+        : generateMateId(),
     archetype,
     bodyStyle: BODY_STYLES[genes.bodyShape],
     motionStyle: MOTION_STYLES[genes.motion],
@@ -149,7 +152,10 @@ function normalizeRival(raw: unknown): RivalRecord | null {
   return {
     id: typeof r.id === 'string' ? r.id : `rv_${Date.now()}`,
     name: typeof r.name === 'string' ? r.name : 'ノラテ',
-    code: typeof r.code === 'string' && r.code.length >= 6 ? r.code : encodeGenes(genes),
+    code:
+      typeof r.code === 'string' && r.code.replace(/[^A-Za-z0-9]/g, '').length === 6
+        ? r.code
+        : generateMateId(),
     archetype: ARCHETYPES[genes.archetype],
     bodyStyle: BODY_STYLES[genes.bodyShape],
     motionStyle: MOTION_STYLES[genes.motion],

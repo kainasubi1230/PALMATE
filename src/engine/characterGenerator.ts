@@ -43,97 +43,15 @@ function clampInt(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(v)));
 }
 
-function checksum2(hi25: number, lo18: number): number {
-  return (
-    hi25 ^
-    (hi25 >>> 5) ^
-    (hi25 >>> 11) ^
-    (hi25 >>> 17) ^
-    lo18 ^
-    (lo18 >>> 6) ^
-    (lo18 >>> 13)
-  ) & 3;
-}
-
 /**
- * Encodes 43 continuous gene bits + 2-bit checksum = 45 bits into a 9-char code (XXX-XXX-XXX).
- * Split into hi25 (5 Base32 chars) and lo20 (4 Base32 chars) — zero BigInt needed.
+ * Generates a short, human-friendly 6-char DB ID (XXX-XXX) for characters.
  */
-export function encodeGenes(g: CharacterGenes): string {
-  // hi25: bodyShape3 crestDna3 asymQuirk2 face3 limbDna3 pattern3 motion2 poiseHi1 morphSeed5 = 25 bits
-  const hi25 =
-    (((g.bodyShape & 7) << 22) |
-      ((g.crestDna & 7) << 19) |
-      ((g.asymQuirk & 3) << 17) |
-      ((g.face & 7) << 14) |
-      ((g.limbDna & 7) << 11) |
-      ((g.pattern & 7) << 8) |
-      ((g.motion & 3) << 6) |
-      (((g.poise >>> 1) & 1) << 5) |
-      (g.morphSeed & 31)) >>>
-    0;
-
-  // lo18: poiseLo1 archetype2 hp3 atk3 spd3 def3 vit3 = 18 bits
-  const lo18 =
-    ((g.poise & 1) << 17) |
-    ((g.archetype & 3) << 15) |
-    ((g.hpGene & 7) << 12) |
-    ((g.atkGene & 7) << 9) |
-    ((g.spdGene & 7) << 6) |
-    ((g.defGene & 7) << 3) |
-    (g.vitGene & 7);
-
-  const chk = checksum2(hi25, lo18);
-  const lo20 = ((lo18 << 2) | chk) >>> 0;
-
+export function generateMateId(): string {
   let raw = '';
-  for (let i = 4; i >= 0; i--) raw += CODE_ALPHABET[(hi25 >>> (i * 5)) & 31];
-  for (let i = 3; i >= 0; i--) raw += CODE_ALPHABET[(lo20 >>> (i * 5)) & 31];
-  return `${raw.slice(0, 3)}-${raw.slice(3, 6)}-${raw.slice(6, 9)}`;
-}
-
-/**
- * Decodes a 9-char code (XXX-XXX-XXX or XXXXXXXXX) back into exact CharacterGenes.
- */
-export function decodeGenes(rawCode: string): CharacterGenes | null {
-  const clean = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (clean.length !== 9) return null;
-
-  let hi25 = 0;
-  for (let i = 0; i < 5; i++) {
-    const idx = CODE_ALPHABET.indexOf(clean[i]);
-    if (idx < 0) return null;
-    hi25 = ((hi25 << 5) | idx) >>> 0;
+  for (let i = 0; i < 6; i++) {
+    raw += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
   }
-
-  let lo20 = 0;
-  for (let i = 5; i < 9; i++) {
-    const idx = CODE_ALPHABET.indexOf(clean[i]);
-    if (idx < 0) return null;
-    lo20 = ((lo20 << 5) | idx) >>> 0;
-  }
-
-  const chk = lo20 & 3;
-  const lo18 = lo20 >>> 2;
-  if (chk !== checksum2(hi25, lo18)) return null;
-
-  return {
-    bodyShape: (hi25 >>> 22) & 7,
-    crestDna: (hi25 >>> 19) & 7,
-    asymQuirk: (hi25 >>> 17) & 3,
-    face: (hi25 >>> 14) & 7,
-    limbDna: (hi25 >>> 11) & 7,
-    pattern: (hi25 >>> 8) & 7,
-    motion: (hi25 >>> 6) & 3,
-    poise: (((hi25 >>> 5) & 1) << 1) | ((lo18 >>> 17) & 1),
-    morphSeed: hi25 & 31,
-    archetype: (lo18 >>> 15) & 3,
-    hpGene: (lo18 >>> 12) & 7,
-    atkGene: (lo18 >>> 9) & 7,
-    spdGene: (lo18 >>> 6) & 7,
-    defGene: (lo18 >>> 3) & 7,
-    vitGene: lo18 & 7,
-  };
+  return `${raw.slice(0, 3)}-${raw.slice(3, 6)}`;
 }
 
 export function vitGeneFromVitality(vitality: number): number {
@@ -385,7 +303,7 @@ export function createCharacterFromHand(
   bio: BioReadout
 ): PalmateCharacter {
   const genes = genesFromHandFeatures(features, bio);
-  const code = encodeGenes(genes);
+  const code = generateMateId();
   const baseStats = statsFromGenes(genes);
   const archetype = ARCHETYPES[genes.archetype];
   const starters = getStarterMoves(archetype);
@@ -419,7 +337,7 @@ export function createCharacterFromHand(
 
 export function createRivalFromHand(features: HandFeatures, bio: BioReadout): RivalRecord {
   const genes = genesFromHandFeatures(features, bio);
-  const code = encodeGenes(genes);
+  const code = generateMateId();
   const archetype = ARCHETYPES[genes.archetype];
   return {
     id: `rv_${Date.now().toString(36)}_${(features.seed & 0xffff).toString(16)}`,
@@ -437,28 +355,6 @@ export function createRivalFromHand(features: HandFeatures, bio: BioReadout): Ri
     palmPreview: features.palmPreview,
     scannedAt: Date.now(),
     source: 'scan',
-  };
-}
-
-export function createRivalFromCode(rawCode: string, customName?: string): RivalRecord | null {
-  const genes = decodeGenes(rawCode);
-  if (!genes) return null;
-  const code = encodeGenes(genes);
-  const archetype = ARCHETYPES[genes.archetype];
-  return {
-    id: `rv_code_${code}_${Date.now().toString(36)}`,
-    name: customName?.trim() || deriveNameFromGenes(genes),
-    code,
-    archetype,
-    bodyStyle: BODY_STYLES[genes.bodyShape],
-    motionStyle: MOTION_STYLES[genes.motion],
-    genes,
-    stats: statsFromGenes(genes),
-    traits: deriveTraitsFromGenes(genes),
-    bio: bioFromGenes(genes),
-    equippedMoves: getRivalMoves(archetype, genes),
-    scannedAt: Date.now(),
-    source: 'code',
   };
 }
 
@@ -511,7 +407,7 @@ export function createStarterRivals(): RivalRecord[] {
     return {
       id: `stray_${i}`,
       name: p.name,
-      code: encodeGenes(p.genes),
+      code: `NPC-00${i + 1}`,
       archetype,
       bodyStyle: BODY_STYLES[p.genes.bodyShape],
       motionStyle: MOTION_STYLES[p.genes.motion],

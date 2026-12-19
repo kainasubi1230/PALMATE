@@ -18,6 +18,13 @@ import {
 import { buildCharacterSprite } from '../engine/spriteRenderer';
 import { playSfx, type SfxName } from '../engine/soundEngine';
 import {
+  advanceOnlineTurn,
+  finishOnlineRoom,
+  submitTurnMove,
+  subscribeToBattleRoom,
+  type OnlineMatchSession,
+} from '../services/matchService';
+import {
   LCD,
   LCD_BORDER,
   LCD_SPACE,
@@ -35,7 +42,18 @@ import type {
   StatKey,
 } from '../types/palmate';
 
-type BattlePhase = 'CHOOSE' | 'ANIMATE' | 'RESULT';
+type BattlePhase = 'CHOOSE' | 'WAIT_FOE' | 'ANIMATE' | 'RESULT';
+
+/** Deterministic seeded PRNG so Host & Guest compute 100% identical RNG rolls every turn. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 interface StatStages {
   atk: number;
@@ -60,6 +78,7 @@ interface BattleStep {
 interface BattleScreenProps {
   player: PalmateCharacter;
   rival: RivalRecord;
+  onlineSession?: OnlineMatchSession | null;
   onFinish: (won: boolean) => void;
   onExit: () => void;
   onControlsChange: (controls: DeckControls) => void;
@@ -168,7 +187,8 @@ function appendActionSteps(
   sim: TurnSimState,
   ctx: ActionContext,
   pMaxHp: number,
-  eMaxHp: number
+  eMaxHp: number,
+  rng: () => number
 ) {
   const isPlayer = ctx.side === 'PLAYER';
   const actorStages = isPlayer ? sim.pStages : sim.eStages;
@@ -176,7 +196,7 @@ function appendActionSteps(
   const header = `${ctx.actorName} ▶ ${ctx.move.name}`;
 
   // Accuracy check
-  if (!ctx.move.neverMiss && Math.random() * 100 >= ctx.move.accuracy) {
+  if (!ctx.move.neverMiss && rng() * 100 >= ctx.move.accuracy) {
     steps.push({
       line1: header,
       line2: '✕ MISS!',
@@ -203,15 +223,15 @@ function appendActionSteps(
     const critChance = ctx.move.highCrit ? Math.min(0.45, baseCrit * 2.5) : baseCrit;
     const hitCount = ctx.move.hits
       ? ctx.move.hits[0] +
-        Math.floor(Math.random() * (ctx.move.hits[1] - ctx.move.hits[0] + 1))
+        Math.floor(rng() * (ctx.move.hits[1] - ctx.move.hits[0] + 1))
       : 1;
 
     let dmg = 0;
     let anyCrit = false;
     for (let h = 0; h < hitCount; h++) {
-      const crit = Math.random() < critChance;
+      const crit = rng() < critChance;
       if (crit) anyCrit = true;
-      const variance = 0.92 + Math.random() * 0.16;
+      const variance = 0.92 + rng() * 0.16;
       const raw =
         basePower *
         0.58 *
@@ -276,7 +296,7 @@ function appendActionSteps(
       }
     }
 
-    // Recoil damage (covers Struggle, Sutemi, Gigapress, Soraotoshi)
+    // Recoil damage
     if (ctx.move.recoilRatio && ctx.move.recoilRatio > 0) {
       const recoil = Math.max(2, Math.round(dmg * ctx.move.recoilRatio));
       if (isPlayer) {
@@ -298,12 +318,12 @@ function appendActionSteps(
       });
     }
 
-    // Secondary stat effect on attack (only if target & attacker standing)
+    // Secondary stat effect on attack
     const targetAlive = isPlayer ? sim.eHp > 0 : sim.pHp > 0;
     const actorAlive = isPlayer ? sim.pHp > 0 : sim.eHp > 0;
     if (targetAlive && actorAlive && ctx.move.statEffect) {
       const chance = ctx.move.statEffect.chance ?? 1;
-      if (Math.random() < chance) {
+      if (rng() < chance) {
         applyStatEffectStep(steps, sim, ctx, ctx.move.statEffect, false);
       }
     }
@@ -400,6 +420,7 @@ function applyStatEffectStep(
 export const BattleScreen: React.FC<BattleScreenProps> = ({
   player,
   rival,
+  onlineSession = null,
   onFinish,
   onExit,
   onControlsChange,
@@ -446,6 +467,21 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
   const stepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportedRef = useRef(false);
 
+  // Latest state refs for deterministic live online turn resolution
+  const pHpRef = useRef(pHp);
+  const eHpRef = useRef(eHp);
+  const pStagesRef = useRef(pStages);
+  const eStagesRef = useRef(eStages);
+  const phaseRef = useRef(phase);
+  pHpRef.current = pHp;
+  eHpRef.current = eHp;
+  pStagesRef.current = pStages;
+  eStagesRef.current = eStages;
+  phaseRef.current = phase;
+
+  const onlineTurnRef = useRef(1);
+  const resolvedTurnRef = useRef(0);
+
   const clearStepTimer = useCallback(() => {
     if (stepTimerRef.current) {
       clearTimeout(stepTimerRef.current);
@@ -455,9 +491,9 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
 
   useEffect(() => clearStepTimer, [clearStepTimer]);
 
-  // Idle sprite breathing during CHOOSE
+  // Idle sprite breathing during CHOOSE & WAIT_FOE
   useEffect(() => {
-    if (phase !== 'CHOOSE') return;
+    if (phase !== 'CHOOSE' && phase !== 'WAIT_FOE') return;
     const beatMs = Math.max(
       360,
       Math.min(640, Math.round(30000 / Math.max(52, player.bio.bpm)))
@@ -477,6 +513,13 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
       if (index >= queue.length) {
         setPPose('idle1');
         setEPose('idle1');
+        if (onlineSession) {
+          const finishedTurn = resolvedTurnRef.current;
+          onlineTurnRef.current = finishedTurn + 1;
+          if (onlineSession.role === 'host') {
+            advanceOnlineTurn(onlineSession.roomId, finishedTurn);
+          }
+        }
         setPhase('CHOOSE');
         return;
       }
@@ -510,6 +553,10 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
         const playerWon = step.ko === 'RIVAL';
         setWinner(playerWon ? 'PLAYER' : 'RIVAL');
         setPhase('RESULT');
+        if (onlineSession && onlineSession.role === 'host') {
+          const winSide = playerWon ? 'host' : 'guest';
+          finishOnlineRoom(onlineSession.roomId, winSide);
+        }
         if (!reportedRef.current) {
           reportedRef.current = true;
           onFinish(playerWon);
@@ -521,7 +568,7 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
         applyStepAndScheduleNext(index + 1);
       }, STEP_MS);
     },
-    [clearStepTimer, onFinish]
+    [clearStepTimer, onFinish, onlineSession]
   );
 
   const advanceStepNow = useCallback(() => {
@@ -529,54 +576,28 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
     applyStepAndScheduleNext(stepIdxRef.current + 1);
   }, [applyStepAndScheduleNext, phase]);
 
-  const hasAnyPlayerPp = pPps.some((pp) => pp > 0);
+  const resolveTurnMoves = useCallback(
+    (pMove: MoveDef, eMove: MoveDef, rng: () => number, isHostCanonical?: boolean) => {
+      const curPHp = pHpRef.current;
+      const curEHp = eHpRef.current;
+      const curPStages = pStagesRef.current;
+      const curEStages = eStagesRef.current;
 
-  const executeMove = useCallback(
-    (slotIndex: number) => {
-      if (phase !== 'CHOOSE') return;
-
-      let pMove: MoveDef;
-      const nextPPps = [...pPps];
-      if (!hasAnyPlayerPp) {
-        pMove = STRUGGLE_MOVE;
-      } else {
-        const move = playerMoves[slotIndex];
-        if (!move || (nextPPps[slotIndex] ?? 0) <= 0) return;
-        pMove = move;
-        nextPPps[slotIndex] = Math.max(0, nextPPps[slotIndex] - 1);
-      }
-
-      const rivalIdx = pickRivalMoveIndex(
-        rivalMoves,
-        ePps,
-        eHp,
-        eStats.hp,
-        rival.archetype,
-        player.archetype,
-        eStages,
-        pStages
-      );
-      const nextEPps = [...ePps];
-      let eMove: MoveDef;
-      if (rivalIdx < 0) {
-        eMove = STRUGGLE_MOVE;
-      } else {
-        eMove = rivalMoves[rivalIdx];
-        nextEPps[rivalIdx] = Math.max(0, nextEPps[rivalIdx] - 1);
-      }
-
-      setPPps(nextPPps);
-      setEPps(nextEPps);
-
-      // Determine turn order: priority first, then effective speed
       const pPrio = pMove.priority ?? 0;
       const ePrio = eMove.priority ?? 0;
-      const pEffSpd = pStats.spd * stageMultiplier(pStages.spd);
-      const eEffSpd = eStats.spd * stageMultiplier(eStages.spd);
-      const playerFirst =
-        pPrio !== ePrio
-          ? pPrio > ePrio
-          : pEffSpd > eEffSpd || (pEffSpd === eEffSpd && Math.random() < 0.5);
+      const pEffSpd = pStats.spd * stageMultiplier(curPStages.spd);
+      const eEffSpd = eStats.spd * stageMultiplier(curEStages.spd);
+
+      // Canonical Host-first RNG coin-flip on speed ties guarantees 100% identical turn order on both devices!
+      let playerFirst: boolean;
+      if (pPrio !== ePrio) {
+        playerFirst = pPrio > ePrio;
+      } else if (pEffSpd !== eEffSpd) {
+        playerFirst = pEffSpd > eEffSpd;
+      } else {
+        const coin = rng() < 0.5;
+        playerFirst = isHostCanonical === undefined ? coin : isHostCanonical ? coin : !coin;
+      }
 
       const pCtx: ActionContext = {
         side: 'PLAYER',
@@ -604,10 +625,10 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
       };
 
       const sim: TurnSimState = {
-        pHp,
-        eHp,
-        pStages: { ...pStages },
-        eStages: { ...eStages },
+        pHp: curPHp,
+        eHp: curEHp,
+        pStages: { ...curPStages },
+        eStages: { ...curEStages },
       };
 
       const steps: BattleStep[] = [];
@@ -618,7 +639,7 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
         const targetAlive = actor.side === 'PLAYER' ? sim.eHp > 0 : sim.pHp > 0;
         if (!actorAlive || !targetAlive) break;
 
-        appendActionSteps(steps, sim, actor, pStats.hp, eStats.hp);
+        appendActionSteps(steps, sim, actor, pStats.hp, eStats.hp, rng);
 
         if (sim.eHp <= 0) {
           steps.push({
@@ -660,28 +681,144 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
     },
     [
       applyStepAndScheduleNext,
-      eHp,
-      ePps,
-      eStages,
       eStats,
-      hasAnyPlayerPp,
-      pHp,
-      pPps,
-      pStages,
       pStats,
-      phase,
       player.archetype,
       player.bio.bpm,
       player.genes.vitGene,
       player.name,
-      playerMoves,
       rival.archetype,
       rival.bio.bpm,
       rival.genes.vitGene,
       rival.name,
+    ]
+  );
+
+  // Live Supabase Realtime subscription for ONLINE / ROOM battles
+  useEffect(() => {
+    if (!onlineSession) return;
+    const isHost = onlineSession.role === 'host';
+    const resolveMoveById = (id: string) =>
+      id === STRUGGLE_MOVE.id ? STRUGGLE_MOVE : getMoveById(id);
+
+    return subscribeToBattleRoom(onlineSession.roomId, (room) => {
+      if (room.status === 'finished' && phaseRef.current !== 'ANIMATE' && phaseRef.current !== 'RESULT') {
+        const iWon = room.winner_side === onlineSession.role;
+        setWinner(iWon ? 'PLAYER' : 'RIVAL');
+        setPPose(iWon ? 'happy' : 'hit');
+        setEPose(iWon ? 'hit' : 'happy');
+        setDialogue({
+          line1: iWon ? 'FOE RAN!' : 'MATCH END',
+          line2: iWon ? '★ WIN!  +1' : '✕ LOSE...',
+        });
+        playSfx(iWon ? 'get' : 'lose');
+        setPhase('RESULT');
+        if (!reportedRef.current) {
+          reportedRef.current = true;
+          onFinish(iWon);
+        }
+        return;
+      }
+
+      if (
+        room.status === 'active' &&
+        room.host_move &&
+        room.guest_move &&
+        room.turn > resolvedTurnRef.current
+      ) {
+        resolvedTurnRef.current = room.turn;
+        onlineTurnRef.current = room.turn;
+        const myMove = resolveMoveById(isHost ? room.host_move : room.guest_move);
+        const foeMove = resolveMoveById(isHost ? room.guest_move : room.host_move);
+        const rng = mulberry32(room.turn_seed ^ Math.imul(room.turn, 2654435761));
+        resolveTurnMoves(myMove, foeMove, rng, isHost);
+      }
+    });
+  }, [onFinish, onlineSession, resolveTurnMoves]);
+
+  const hasAnyPlayerPp = pPps.some((pp) => pp > 0);
+
+  const executeMove = useCallback(
+    (slotIndex: number) => {
+      if (phase !== 'CHOOSE') return;
+
+      let pMove: MoveDef;
+      const nextPPps = [...pPps];
+      if (!hasAnyPlayerPp) {
+        pMove = STRUGGLE_MOVE;
+      } else {
+        const move = playerMoves[slotIndex];
+        if (!move || (nextPPps[slotIndex] ?? 0) <= 0) return;
+        pMove = move;
+        nextPPps[slotIndex] = Math.max(0, nextPPps[slotIndex] - 1);
+      }
+
+      setPPps(nextPPps);
+
+      // Live online / room match: submit move and wait for opponent's move
+      if (onlineSession) {
+        setDialogue({
+          line1: `${player.name} ▶ ${pMove.name}`,
+          line2: 'WAIT FOE...',
+        });
+        setPhase('WAIT_FOE');
+        submitTurnMove(
+          onlineSession.roomId,
+          onlineSession.role,
+          onlineTurnRef.current,
+          pMove.id
+        );
+        return;
+      }
+
+      // Local CPU battle
+      const rivalIdx = pickRivalMoveIndex(
+        rivalMoves,
+        ePps,
+        eHp,
+        eStats.hp,
+        rival.archetype,
+        player.archetype,
+        eStages,
+        pStages
+      );
+      const nextEPps = [...ePps];
+      let eMove: MoveDef;
+      if (rivalIdx < 0) {
+        eMove = STRUGGLE_MOVE;
+      } else {
+        eMove = rivalMoves[rivalIdx];
+        nextEPps[rivalIdx] = Math.max(0, nextEPps[rivalIdx] - 1);
+      }
+      setEPps(nextEPps);
+      resolveTurnMoves(pMove, eMove, Math.random);
+    },
+    [
+      eHp,
+      ePps,
+      eStages,
+      eStats.hp,
+      hasAnyPlayerPp,
+      onlineSession,
+      pPps,
+      pStages,
+      phase,
+      player.archetype,
+      player.name,
+      playerMoves,
+      resolveTurnMoves,
+      rival.archetype,
       rivalMoves,
     ]
   );
+
+  const handleExitOrRun = useCallback(() => {
+    if (onlineSession && phase !== 'RESULT') {
+      const otherSide = onlineSession.role === 'host' ? 'guest' : 'host';
+      finishOnlineRoom(onlineSession.roomId, otherSide);
+    }
+    onExit();
+  }, [onExit, onlineSession, phase]);
 
   const cycleMove = useCallback(() => {
     if (phase !== 'CHOOSE' || !hasAnyPlayerPp) return;
@@ -749,7 +886,14 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
         onLeft: hasAnyPlayerPp ? cycleMove : undefined,
         onCenter: canUse ? () => executeMove(selectedIdx) : undefined,
         centerDisabled: !canUse,
-        onRight: onExit,
+        onRight: handleExitOrRun,
+      });
+    } else if (phase === 'WAIT_FOE') {
+      onControlsChange({
+        leftLabel: '',
+        centerLabel: '...',
+        rightLabel: 'RUN',
+        onRight: handleExitOrRun,
       });
     } else if (phase === 'ANIMATE') {
       onControlsChange({
@@ -757,6 +901,13 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
         centerLabel: 'NEXT',
         rightLabel: '',
         onCenter: advanceStepNow,
+      });
+    } else if (onlineSession) {
+      onControlsChange({
+        leftLabel: '',
+        centerLabel: 'EXIT',
+        rightLabel: '',
+        onCenter: onExit,
       });
     } else {
       onControlsChange({
@@ -771,9 +922,11 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
     advanceStepNow,
     cycleMove,
     executeMove,
+    handleExitOrRun,
     hasAnyPlayerPp,
     onControlsChange,
     onExit,
+    onlineSession,
     pPps,
     phase,
     restartBattle,
@@ -822,7 +975,9 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
               </View>
             </View>
             <View style={styles.hudSubRow}>
-              <Text style={styles.stageText}>{eStageStr}</Text>
+              <Text style={styles.stageText}>
+                {eStageStr || (onlineSession ? '● LIVE' : '')}
+              </Text>
               <Text style={styles.hpNums}>
                 {eHp}/{eStats.hp}
               </Text>
