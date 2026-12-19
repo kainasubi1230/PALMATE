@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Platform, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import {
@@ -217,6 +217,32 @@ export default function App() {
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
     };
   }, []);
+
+  // Android hardware Back button / swipe-back: navigate cleanly instead of exiting app
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (screen === 'TITLE' || screen === 'HOME') {
+        return false; // Let Android minimize/exit from top-level screens
+      }
+      if (screen === 'SCAN_FRIEND') {
+        setScreen('FRIEND_ZOO');
+        return true;
+      }
+      if (screen === 'SCAN_RIVAL' || screen === 'BATTLE') {
+        setActiveOnlineSession(null);
+        setScreen('VS_MENU');
+        return true;
+      }
+      if (screen === 'SCAN_SELF') {
+        setScreen(stateRef.current.player ? 'HOME' : 'TITLE');
+        return true;
+      }
+      setScreen('HOME');
+      return true;
+    });
+    return () => sub.remove();
+  }, [screen]);
 
   // Initial load from AsyncStorage — always starts logged out on TITLE for Hand Login
   useEffect(() => {
@@ -595,7 +621,6 @@ export default function App() {
         <FriendZooScreen
           friends={state.rivals}
           onScanFriend={goScanFriend}
-          onBattleFriend={handleStartBattle}
           onBack={goHome}
           onControlsChange={handleControlsChange}
         />

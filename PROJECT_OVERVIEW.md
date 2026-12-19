@@ -45,7 +45,8 @@ flowchart LR
 - アプリ起動時は毎回ログアウト状態の **`TITLE`** から開始し、**「手をかざすこと」そのものがログイン体験**になります。
 - 内カメラで約 **6.4秒間**、21点ランドマーク骨格トラッキング・96×96 ROI 非接触rPPGオシロスコープ波形・60Hz加速度/ジャイロを同時計測。
 - **HAND LOGIN（手の生体ログイン）**: 抽出した16次元骨格比率ベクトル（距離・回転不変）＋手相シジルを Supabase DB と照合し、一致候補が見つかると **`HAND MATCH XX%`** を表示。**`▶ LOGIN`** でそのまま過去キャラへ復帰（最新BPM更新＆手の特徴をEMA学習）、**`+ NEW`** で新規作成へ進めます。
-- すでにログイン中の `SCAN` からは、**`RESCAN`**（相棒そのままにBPM/生体データのみ更新）と **`HAND LOGIN / NEW`**（別キャラへ切替・新規誕生）を選択可能。
+- すでにログイン中の `SCAN` からは、**`RESCAN`**（相棒そのままにBPM/生体データのみ更新）、**`FRIEND ZOO`**（友達の手をスキャンして集めるコレクション／見世物小屋）、**`HAND LOGIN / NEW`**（別キャラへ切替・新規誕生）の3つを選択可能。
+- **`FRIEND ZOO`（見世物小屋コレクション）**: 友達の手をスキャンして命名・登録すると、集めた珍獣たちが液晶の柵の中でそれぞれのリズムで動き回ります。タップでステータスや友達の手相マップ（`PALM`）をいつでも鑑賞できます。
 - 新規誕生時は 32×32 の **`PALM MAP`** を確認したあと、自分の手で相棒に命名します。
 
 ### HOME（液晶の相棒と過ごす）
@@ -141,7 +142,8 @@ PALMATE/
     │   └── soundEngine.ts              # expo-audio 8bit効果音再生＆ミュート永続化
     ├── screens/
     │   ├── TitleScreen.tsx             # 起動画面（ログアウト開始）
-    │   ├── ScanScreen.tsx              # スキャン・HAND MATCHログイン・RESCAN・命名
+    │   ├── ScanScreen.tsx              # スキャン・HAND MATCHログイン・RESCAN・友達スキャン・命名
+    │   ├── FriendZooScreen.tsx         # 友達コレクション（見世物小屋）画面
     │   ├── HomeScreen.tsx              # ホーム画面（心拍同期キャラ・GYRO/SLEEP/SHAKE・5タブ）
     │   ├── InfoScreen.tsx              # DATA画面（MATE育成＆2×2技入替 / PALM / BIO）
     │   ├── MinigameScreens.tsx         # PLAY待機画面 + 3種のミニゲーム

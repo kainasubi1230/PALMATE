@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useMemo, useRef } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { RgbFrameSample } from '../engine/rppgCore';
 import type { HandLandmark } from '../types/palmate';
@@ -429,14 +429,15 @@ export const RppgCameraSensor = React.forwardRef<RppgCameraHandle, RppgCameraSen
 
     useEffect(() => {
       readyRef.current = false;
+      const waitMs = Platform.OS === 'android' ? 6500 : 4000;
       const timer = setTimeout(() => {
         if (!readyRef.current) onUnavailable();
-      }, 3000);
+      }, waitMs);
       return () => clearTimeout(timer);
     }, [facing, onUnavailable]);
 
     useImperativeHandle(ref, () => ({
-      startScan(durationMs = 3600) {
+      startScan(durationMs = 6400) {
         webRef.current?.injectJavaScript(`window.startRppgScan(${durationMs}); true;`);
       },
       cancelScan() {
@@ -481,6 +482,9 @@ export const RppgCameraSensor = React.forwardRef<RppgCameraHandle, RppgCameraSen
           bounces={false}
           originWhitelist={['*']}
           javaScriptEnabled
+          domStorageEnabled
+          mixedContentMode="always"
+          androidLayerType="hardware"
           allowsInlineMediaPlayback
           mediaPlaybackRequiresUserAction={false}
           mediaCapturePermissionGrantType="grant"

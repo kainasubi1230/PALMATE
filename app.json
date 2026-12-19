@@ -24,6 +24,7 @@
       "permissions": [
         "android.permission.CAMERA"
       ],
+      "softwareKeyboardLayoutMode": "pan",
       "predictiveBackGestureEnabled": false
     },
     "web": {

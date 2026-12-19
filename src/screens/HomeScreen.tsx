@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -104,6 +105,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const sleepRef = useRef<SleepState>('AWAKE');
   sleepRef.current = sleepState;
   const faceDownTicksRef = useRef(0);
+  const seenAwakeRef = useRef(false);
   const wakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shakeLockUntilRef = useRef(0);
   const nextTrinketIdRef = useRef(1);
@@ -285,70 +287,80 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   useEffect(() => {
     let mounted = true;
     const intervalMs = gyroOn ? 33 : 90;
-    const faceDownNeeded = gyroOn ? 12 : 4; // ~360-400ms continuous face-down
-    Accelerometer.setUpdateInterval(intervalMs);
+    const faceDownNeeded = gyroOn ? 12 : 5; // ~400-450ms continuous face-down
+    // Android TYPE_ACCELEROMETER reports proper acceleration (+g face-up),
+    // opposite of iOS CMAccelerometerData (-g face-up). Normalize to iOS frame.
+    const axisSign = Platform.OS === 'android' ? -1 : 1;
+    let sub: { remove: () => void } | null = null;
 
-    const sub = Accelerometer.addListener(({ x, y, z }) => {
-      if (!mounted) return;
+    try {
+      Accelerometer.setUpdateInterval(intervalMs);
+      sub = Accelerometer.addListener(({ x, y, z }) => {
+        if (!mounted) return;
+        const ax = x * axisSign;
+        const ay = y * axisSign;
+        const az = z * axisSign;
 
-      // 1. Face-down SLEEP detector (screen pointing downward -> z > +0.72)
-      if (z > 0.72) {
-        faceDownTicksRef.current += 1;
-        if (wakeTimerRef.current) {
-          clearTimeout(wakeTimerRef.current);
-          wakeTimerRef.current = null;
+        // 1. Face-down SLEEP detector (normalized: screen downward -> az > +0.78)
+        if (az > 0.78) {
+          if (!seenAwakeRef.current) return;
+          faceDownTicksRef.current += 1;
+          if (wakeTimerRef.current) {
+            clearTimeout(wakeTimerRef.current);
+            wakeTimerRef.current = null;
+          }
+          if (faceDownTicksRef.current >= faceDownNeeded && sleepRef.current !== 'SLEEPING') {
+            sleepRef.current = 'SLEEPING';
+            setSleepState('SLEEPING');
+            setBubble(null);
+            playSfx('pulse');
+          }
+          return;
         }
-        if (faceDownTicksRef.current >= faceDownNeeded && sleepRef.current !== 'SLEEPING') {
-          sleepRef.current = 'SLEEPING';
-          setSleepState('SLEEPING');
-          setBubble(null);
-          playSfx('pulse');
+
+        seenAwakeRef.current = true;
+        faceDownTicksRef.current = 0;
+
+        // Linger in dark sleep for 650ms as phone is lifted so user sees Zzz, then wake groggily!
+        if (sleepRef.current === 'SLEEPING' && az < 0.45 && !wakeTimerRef.current) {
+          wakeTimerRef.current = setTimeout(() => {
+            wakeTimerRef.current = null;
+            if (!mounted || sleepRef.current !== 'SLEEPING') return;
+            sleepRef.current = 'WAKING';
+            setSleepState('WAKING');
+            setPose('idle2');
+            setBubble('question');
+            playSfx('btn');
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            scheduleTimer(() => {
+              if (!mounted) return;
+              sleepRef.current = 'AWAKE';
+              setSleepState('AWAKE');
+              setPose('idle1');
+              setBubble((cur) => (cur === 'question' ? null : cur));
+            }, 900);
+          }, 650);
+          return;
         }
-        return;
-      }
 
-      faceDownTicksRef.current = 0;
+        if (sleepRef.current === 'SLEEPING') return;
 
-      // Linger in dark sleep for 650ms as phone is lifted so user sees Zzz, then wake groggily!
-      if (sleepRef.current === 'SLEEPING' && z < 0.45 && !wakeTimerRef.current) {
-        wakeTimerRef.current = setTimeout(() => {
-          wakeTimerRef.current = null;
-          if (!mounted || sleepRef.current !== 'SLEEPING') return;
-          sleepRef.current = 'WAKING';
-          setSleepState('WAKING');
-          setPose('idle2');
-          setBubble('question');
-          playSfx('btn');
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-          scheduleTimer(() => {
-            if (!mounted) return;
-            sleepRef.current = 'AWAKE';
-            setSleepState('AWAKE');
-            setPose('idle1');
-            setBubble((cur) => (cur === 'question' ? null : cur));
-          }, 900);
-        }, 650);
-        return;
-      }
+        // 2. SHAKE detector (brisk acceleration spike)
+        const mag = Math.hypot(ax, ay, az);
+        if (mag > 2.15) {
+          triggerShakeReaction();
+        }
 
-      if (sleepRef.current === 'SLEEPING') return;
+        // 3. GYRO tilt-slide physics (only while GYRO ON)
+        if (!gyroOn) return;
 
-      // 2. SHAKE detector (brisk acceleration spike)
-      const mag = Math.hypot(x, y, z);
-      if (mag > 2.1) {
-        triggerShakeReaction();
-      }
+        const p = physRef.current;
+        if (p.baseY === null) {
+          p.baseY = clamp(ay, -0.82, -0.15);
+        }
 
-      // 3. GYRO tilt-slide physics (only while GYRO ON)
-      if (!gyroOn) return;
-
-      const p = physRef.current;
-      if (p.baseY === null) {
-        p.baseY = clamp(y, -0.82, -0.15);
-      }
-
-      const rawTx = x;
-      const rawTy = -(y - p.baseY);
+        const rawTx = ax;
+        const rawTy = -(ay - p.baseY);
       const tx = Math.abs(rawTx) < 0.07 ? 0 : rawTx;
       const ty = Math.abs(rawTy) < 0.07 ? 0 : rawTy;
 
@@ -403,13 +415,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       }
 
-      const rot = clamp(p.vx * 2.2, -18, 18);
-      setSlidePos({ x: p.x, y: p.y, rot });
-    });
+        const rot = clamp(p.vx * 2.2, -18, 18);
+        setSlidePos({ x: p.x, y: p.y, rot });
+      });
+    } catch {
+      // Accelerometer unavailable on this device
+    }
 
     return () => {
       mounted = false;
-      sub.remove();
+      sub?.remove();
     };
   }, [gyroOn, scheduleTimer, triggerShakeReaction]);
 

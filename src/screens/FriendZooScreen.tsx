@@ -17,7 +17,6 @@ import type { RivalRecord } from '../types/palmate';
 interface FriendZooScreenProps {
   friends: RivalRecord[];
   onScanFriend: () => void;
-  onBattleFriend: (friend: RivalRecord) => void;
   onBack: () => void;
   onControlsChange: (controls: DeckControls) => void;
 }
@@ -27,7 +26,6 @@ const PAGE_SIZE = 6;
 export const FriendZooScreen: React.FC<FriendZooScreenProps> = ({
   friends,
   onScanFriend,
-  onBattleFriend,
   onBack,
   onControlsChange,
 }) => {
@@ -153,30 +151,19 @@ export const FriendZooScreen: React.FC<FriendZooScreenProps> = ({
                   </Text>
                 </View>
 
-                <View style={styles.cardActions}>
-                  {selected.palmPreview ? (
-                    <Pressable
-                      style={[styles.miniBtn, showPalm && styles.miniBtnActive]}
-                      onPress={() => {
-                        playSfx('btn');
-                        setShowPalm((v) => !v);
-                      }}
-                    >
-                      <Text style={[styles.miniBtnTxt, showPalm && styles.miniBtnTxtInv]}>
-                        PALM
-                      </Text>
-                    </Pressable>
-                  ) : null}
+                {selected.palmPreview ? (
                   <Pressable
-                    style={[styles.miniBtn, styles.miniBtnActive]}
+                    style={[styles.miniBtn, showPalm && styles.miniBtnActive]}
                     onPress={() => {
-                      playSfx('confirm');
-                      onBattleFriend(selected);
+                      playSfx('btn');
+                      setShowPalm((v) => !v);
                     }}
                   >
-                    <Text style={[styles.miniBtnTxt, styles.miniBtnTxtInv]}>VS</Text>
+                    <Text style={[styles.miniBtnTxt, showPalm && styles.miniBtnTxtInv]}>
+                      PALM
+                    </Text>
                   </Pressable>
-                </View>
+                ) : null}
               </View>
 
               {showPalm && selected.palmPreview ? (
