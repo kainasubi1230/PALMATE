@@ -25,11 +25,11 @@ import {
 import { ScanScreen } from './src/screens/ScanScreen';
 import { TitleScreen } from './src/screens/TitleScreen';
 import { VsMenuScreen } from './src/screens/VsMenuScreen';
+import { blendHandSignature } from './src/engine/handSignature';
 import { rollMinigameMoveDrop } from './src/engine/moves';
 import { applyExpGain, calcMinigameExp } from './src/engine/progression';
 import { initSoundEngine } from './src/engine/soundEngine';
 import {
-  fetchLatestPlayerMateFromDb,
   syncPlayerMateToDb,
   type DbSyncState,
 } from './src/services/mateRepository';
@@ -43,6 +43,8 @@ import {
 import { LCD, MONO_FONT } from './src/theme/lcd';
 import type {
   AppScreen,
+  BioReadout,
+  HandSignature,
   MinigameId,
   MinigameReward,
   PalmateCharacter,
@@ -213,36 +215,19 @@ export default function App() {
     };
   }, []);
 
-  // Initial load from AsyncStorage + Supabase cloud sync/restore
+  // Initial load from AsyncStorage — always starts logged out on TITLE for Hand Login
   useEffect(() => {
     let mounted = true;
     initSoundEngine();
-    loadPalmateState().then(async (initial) => {
+    loadPalmateState().then((initial) => {
       if (!mounted) return;
-      let resolved = initial;
-
+      const loggedOut: PersistedState = { ...initial, player: null };
+      setState(loggedOut);
+      stateRef.current = loggedOut;
       if (isSupabaseConfigured()) {
-        if (initial.player) {
-          setDbSync('SYNCING');
-          syncPlayerMateToDb(initial.player).then((res) => {
-            if (mounted) setDbSync(res.ok ? 'SYNCED' : 'ERROR');
-          });
-        } else {
-          const cloudPlayer = await fetchLatestPlayerMateFromDb();
-          if (mounted && cloudPlayer) {
-            resolved = { ...initial, player: cloudPlayer };
-            savePalmateState(resolved);
-            setDbSync('SYNCED');
-          } else if (mounted) {
-            setDbSync('SYNCED');
-          }
-        }
+        setDbSync('SYNCED');
       }
-
-      if (!mounted) return;
-      setState(resolved);
-      stateRef.current = resolved;
-      setScreen(resolved.player ? 'HOME' : 'TITLE');
+      setScreen('TITLE');
       setLoaded(true);
     });
     return () => {
@@ -268,6 +253,28 @@ export default function App() {
   const handleCompleteSelf = useCallback(
     (char: PalmateCharacter) => {
       updateState((prev) => ({ ...prev, player: char }));
+      setScreen('HOME');
+    },
+    [updateState]
+  );
+
+  const handleRescanBio = useCallback(
+    (bio: BioReadout, handSignature?: HandSignature) => {
+      updateState((prev) => {
+        if (!prev.player) return prev;
+        const nextSig = handSignature
+          ? blendHandSignature(prev.player.handSignature, handSignature)
+          : prev.player.handSignature;
+        return {
+          ...prev,
+          player: {
+            ...prev.player,
+            bio,
+            handSignature: nextSig,
+            mood: 3,
+          },
+        };
+      });
       setScreen('HOME');
     },
     [updateState]
@@ -544,7 +551,9 @@ export default function App() {
         <ScanScreen
           mode="self"
           canCancel
+          existingPlayer={state.player}
           onCompleteSelf={handleCompleteSelf}
+          onRescanBio={handleRescanBio}
           onCompleteRival={handleCompleteRival}
           onCancel={cancelSelfScan}
           onControlsChange={handleControlsChange}

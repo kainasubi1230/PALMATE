@@ -46,14 +46,48 @@ function stdOf(arr: Float64Array | number[], start = 0, end = arr.length): numbe
 }
 
 /**
- * Resamples irregularly timestamped RGB samples onto a uniform grid (default 30Hz).
+ * Suppresses sudden auto-exposure (AE) jumps and micro-flinch spikes via MAD clipping
+ * on first differences, then reconstructs a clean continuous channel.
+ */
+function suppressExposureJumps(ch: Float64Array): Float64Array {
+  const n = ch.length;
+  if (n < 8) return new Float64Array(ch);
+  const diffs = new Float64Array(n - 1);
+  const absDiffs: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const d = ch[i + 1] - ch[i];
+    diffs[i] = d;
+    absDiffs.push(Math.abs(d));
+  }
+  absDiffs.sort((a, b) => a - b);
+  const mad = Math.max(1e-4, absDiffs[Math.floor(absDiffs.length * 0.5)]);
+  const limit = mad * 4.2;
+
+  const out = new Float64Array(n);
+  out[0] = ch[0];
+  for (let i = 0; i < n - 1; i++) {
+    const clipped = clamp(diffs[i], -limit, limit);
+    out[i + 1] = out[i] + clipped;
+  }
+  return out;
+}
+
+/**
+ * Resamples irregularly timestamped RGB samples onto a uniform grid (default 30Hz),
+ * trimming the initial settling transient (~450ms) when enough signal is present.
  */
 function resampleUniform(
   samples: RgbFrameSample[],
   targetFs = 30
 ): { r: Float64Array; g: Float64Array; b: Float64Array; fs: number } {
-  const t0 = samples[0].t;
-  const tEnd = samples[samples.length - 1].t;
+  const rawStart = samples[0].t;
+  const rawEnd = samples[samples.length - 1].t;
+  const trimStart = rawEnd - rawStart > 3200 ? rawStart + 450 : rawStart;
+  const trimmed = samples.filter((s) => s.t >= trimStart);
+  const src = trimmed.length >= 30 ? trimmed : samples;
+
+  const t0 = src[0].t;
+  const tEnd = src[src.length - 1].t;
   const durationSec = Math.max(0.5, (tEnd - t0) / 1000);
   const n = Math.max(16, Math.round(durationSec * targetFs));
   const r = new Float64Array(n);
@@ -63,11 +97,11 @@ function resampleUniform(
   let j = 0;
   for (let i = 0; i < n; i++) {
     const targetT = t0 + (i / (n - 1)) * (tEnd - t0);
-    while (j < samples.length - 2 && samples[j + 1].t < targetT) {
+    while (j < src.length - 2 && src[j + 1].t < targetT) {
       j++;
     }
-    const s0 = samples[j];
-    const s1 = samples[Math.min(samples.length - 1, j + 1)];
+    const s0 = src[j];
+    const s1 = src[Math.min(src.length - 1, j + 1)];
     const dt = Math.max(1e-4, s1.t - s0.t);
     const alpha = clamp((targetT - s0.t) / dt, 0, 1);
 
@@ -76,19 +110,22 @@ function resampleUniform(
     b[i] = s0.b + (s1.b - s0.b) * alpha;
   }
 
-  return { r, g, b, fs: (n - 1) / durationSec };
+  return {
+    r: suppressExposureJumps(r),
+    g: suppressExposureJumps(g),
+    b: suppressExposureJumps(b),
+    fs: (n - 1) / durationSec,
+  };
 }
 
 /**
- * Zero-phase 2nd-order Butterworth-like detrend + bandpass (0.85Hz .. 2.5Hz)
+ * Zero-phase 2nd-order detrend + bandpass (0.85Hz .. 2.5Hz)
  * built from forward-backward 1st-order high-pass & low-pass stages.
- * Kills slow illumination/auto-exposure drift that would otherwise pile up at 48 BPM.
  */
 function bandpassFilter(sig: Float64Array, fs: number, lowHz: number, highHz: number): Float64Array {
   const n = sig.length;
   const out = new Float64Array(sig);
 
-  // Forward-backward linear detrend (remove DC + slope)
   let sumX = 0, sumY = 0, sumXX = 0, sumXY = 0;
   for (let i = 0; i < n; i++) {
     sumX += i;
@@ -101,7 +138,6 @@ function bandpassFilter(sig: Float64Array, fs: number, lowHz: number, highHz: nu
   const intercept = (sumY - slope * sumX) / n;
   for (let i = 0; i < n; i++) out[i] -= intercept + slope * i;
 
-  // High-pass (two passes forward + backward for steeper roll-off, zero phase)
   const rcHp = 1 / (2 * Math.PI * lowHz);
   const dt = 1 / Math.max(1, fs);
   const aHp = rcHp / (rcHp + dt);
@@ -123,7 +159,6 @@ function bandpassFilter(sig: Float64Array, fs: number, lowHz: number, highHz: nu
   cur = hpPass(cur);
   cur.reverse();
 
-  // Low-pass (forward + backward, zero phase)
   const rcLp = 1 / (2 * Math.PI * highHz);
   const aLp = dt / (rcLp + dt);
 
@@ -146,8 +181,7 @@ function bandpassFilter(sig: Float64Array, fs: number, lowHz: number, highHz: nu
 }
 
 /**
- * Computes the POS (Plane-Orthogonal-to-Skin, Wang et al., IEEE TBME 2017)
- * blood volume pulse signal from uniformly sampled palm RGB traces.
+ * POS (Plane-Orthogonal-to-Skin, Wang et al., IEEE TBME 2017) BVP extraction.
  */
 function computePosSignal(
   r: Float64Array,
@@ -173,7 +207,6 @@ function computePosSignal(
       const rn = r[start + k] / mr - 1;
       const gn = g[start + k] / mg - 1;
       const bn = b[start + k] / mb - 1;
-      // Plane orthogonal to skin tone vector [1, 1, 1]
       s1[k] = gn - bn;
       s2[k] = gn + bn - 2 * rn;
     }
@@ -194,42 +227,89 @@ function computePosSignal(
     }
   }
 
-  // Normalize overlap-add count so edges don't form a giant fake low-freq bell curve!
   const norm = new Float64Array(n);
   for (let i = 0; i < n; i++) {
     norm[i] = wCount[i] > 0 ? h[i] / wCount[i] : 0;
   }
 
-  // Zero-phase bandpass (0.85 Hz .. 2.5 Hz => 51 .. 150 BPM)
   return bandpassFilter(norm, fs, 0.85, 2.5);
 }
 
 /**
- * Analyzes palm RGB frame series via POS rPPG + Hann-windowed high-res DFT
- * to extract BPM, SNR, rhythm stability, Vitality (生命力), and 32-pt waveform.
+ * CHROM (Chrominance-based rPPG, De Haan & Jeanne, IEEE TBME 2013) BVP extraction.
+ * Complementary to POS under indoor lighting & micro-motion; fusing POS + CHROM
+ * spectra suppresses uncorrelated noise peaks dramatically.
  */
-export function analyzeRppgSamples(samples: RgbFrameSample[]): RppgResult {
-  if (samples.length < 30) {
-    return buildFallbackRppg(72, 0.35, 55, samples.length);
+function computeChromSignal(
+  r: Float64Array,
+  g: Float64Array,
+  b: Float64Array,
+  fs: number
+): Float64Array {
+  const n = r.length;
+  const h = new Float64Array(n);
+  const wCount = new Float64Array(n);
+  const winLen = clamp(Math.round(fs * 1.6), 16, Math.min(54, n));
+
+  const xs = new Float64Array(winLen);
+  const ys = new Float64Array(winLen);
+
+  for (let start = 0; start <= n - winLen; start++) {
+    const end = start + winLen;
+    const mr = Math.max(1e-3, meanOf(r, start, end));
+    const mg = Math.max(1e-3, meanOf(g, start, end));
+    const mb = Math.max(1e-3, meanOf(b, start, end));
+
+    for (let k = 0; k < winLen; k++) {
+      const rn = r[start + k] / mr;
+      const gn = g[start + k] / mg;
+      const bn = b[start + k] / mb;
+      xs[k] = 3 * rn - 2 * gn;
+      ys[k] = 1.5 * rn + gn - 1.5 * bn;
+    }
+
+    const stdX = stdOf(xs);
+    const stdY = stdOf(ys);
+    const alpha = stdY > 1e-6 ? stdX / stdY : 0;
+
+    let meanS = 0;
+    for (let k = 0; k < winLen; k++) {
+      meanS += xs[k] - alpha * ys[k];
+    }
+    meanS /= winLen;
+
+    for (let k = 0; k < winLen; k++) {
+      h[start + k] += xs[k] - alpha * ys[k] - meanS;
+      wCount[start + k] += 1;
+    }
   }
 
-  const { r, g, b, fs } = resampleUniform(samples, 30);
-  const bvp = computePosSignal(r, g, b, fs);
-  const n = bvp.length;
+  const norm = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    norm[i] = wCount[i] > 0 ? h[i] / wCount[i] : 0;
+  }
 
-  // Apply Hann window
+  return bandpassFilter(norm, fs, 0.85, 2.5);
+}
+
+/** Computes Hann-windowed normalized power spectrum over 52..148 BPM (1.0 BPM step). */
+function computeSpectrum(
+  sig: Float64Array,
+  fs: number,
+  minBpm: number,
+  maxBpm: number,
+  stepBpm: number
+): { freqs: number[]; powers: number[] } {
+  const n = sig.length;
   const win = new Float64Array(n);
   for (let i = 0; i < n; i++) {
     const w = 0.5 * (1 - Math.cos((2 * Math.PI * i) / Math.max(1, n - 1)));
-    win[i] = bvp[i] * w;
+    win[i] = sig[i] * w;
   }
 
-  // High-resolution DFT sweep over physiological heart-rate band: 52 BPM .. 148 BPM
-  const minBpm = 52;
-  const maxBpm = 148;
-  const stepBpm = 1.5;
   const freqs: number[] = [];
   const powers: number[] = [];
+  let sumP = 0;
 
   for (let bpm = minBpm; bpm <= maxBpm; bpm += stepBpm) {
     const f = bpm / 60;
@@ -241,25 +321,78 @@ export function analyzeRppgSamples(samples: RgbFrameSample[]): RppgResult {
       re += win[i] * Math.cos(ang);
       im -= win[i] * Math.sin(ang);
     }
+    const p = re * re + im * im;
     freqs.push(bpm);
-    powers.push(re * re + im * im);
+    powers.push(p);
+    sumP += p;
+  }
+
+  const inv = sumP > 1e-12 ? 1 / sumP : 0;
+  for (let i = 0; i < powers.length; i++) powers[i] *= inv;
+
+  return { freqs, powers };
+}
+
+/**
+ * Analyzes palm RGB frame series via Dual-Method POS + CHROM Spectral Fusion,
+ * exposure-jump suppression, 2nd-harmonic disambiguation, and parabolic peak refinement.
+ */
+export function analyzeRppgSamples(samples: RgbFrameSample[]): RppgResult {
+  if (samples.length < 30) {
+    return buildFallbackRppg(72, 0.35, 55, samples.length);
+  }
+
+  const { r, g, b, fs } = resampleUniform(samples, 30);
+  const bvpPos = computePosSignal(r, g, b, fs);
+  const bvpChrom = computeChromSignal(r, g, b, fs);
+  const n = bvpPos.length;
+
+  const minBpm = 52;
+  const maxBpm = 148;
+  const stepBpm = 1.0;
+
+  const specPos = computeSpectrum(bvpPos, fs, minBpm, maxBpm, stepBpm);
+  const specChrom = computeSpectrum(bvpChrom, fs, minBpm, maxBpm, stepBpm);
+
+  // Geometric spectral fusion: peaks shared by both POS & CHROM reinforce; noise cancels
+  const freqs = specPos.freqs;
+  const powers = new Array<number>(freqs.length);
+  let totalPower = 0;
+  for (let i = 0; i < freqs.length; i++) {
+    const p = Math.sqrt(Math.max(0, specPos.powers[i] * specChrom.powers[i]));
+    powers[i] = p;
+    totalPower += p;
   }
 
   let peakIdx = 0;
   let peakPower = -1;
-  let totalPower = 0;
   for (let i = 0; i < powers.length; i++) {
-    totalPower += powers[i];
     if (powers[i] > peakPower) {
       peakPower = powers[i];
       peakIdx = i;
     }
   }
 
-  // Reject boundary-pinned peaks (residual low/high frequency drift) as non-locked
+  // 2nd-harmonic guard: if locked >= 108 BPM and a clear fundamental exists at f/2, prefer f/2
+  if (freqs[peakIdx] >= 108) {
+    const halfBpm = freqs[peakIdx] * 0.5;
+    let bestHalfIdx = -1;
+    let bestHalfPower = 0;
+    for (let i = 0; i < freqs.length; i++) {
+      if (Math.abs(freqs[i] - halfBpm) <= 4 && powers[i] > bestHalfPower) {
+        bestHalfPower = powers[i];
+        bestHalfIdx = i;
+      }
+    }
+    if (bestHalfIdx > 1 && bestHalfPower >= peakPower * 0.42) {
+      peakIdx = bestHalfIdx;
+      peakPower = bestHalfPower;
+    }
+  }
+
   const isEdgePeak = peakIdx <= 1 || peakIdx >= powers.length - 2;
 
-  // Parabolic interpolation around peak bin for sub-bin BPM precision
+  // Parabolic interpolation around peak bin for sub-BPM precision
   let bestBpm = freqs[peakIdx];
   if (peakIdx > 0 && peakIdx < powers.length - 1) {
     const y0 = powers[peakIdx - 1];
@@ -272,18 +405,25 @@ export function analyzeRppgSamples(samples: RgbFrameSample[]): RppgResult {
     }
   }
 
-  // Compute SNR: power within ±6 BPM of peak vs rest of physiological band
+  // Compute SNR: fused power within ±5 BPM of peak vs rest of physiological band
   let signalBandPower = 0;
   for (let i = 0; i < powers.length; i++) {
-    if (Math.abs(freqs[i] - bestBpm) <= 6) {
+    if (Math.abs(freqs[i] - bestBpm) <= 5) {
       signalBandPower += powers[i];
     }
   }
   const noisePower = Math.max(1e-9, totalPower - signalBandPower);
   const rawSnr = signalBandPower / noisePower;
-  const snr = clamp(rawSnr / (rawSnr + 1.4), 0.08, 0.98);
+  const snr = clamp(rawSnr / (rawSnr + 1.25), 0.08, 0.98);
 
-  // Measure inter-beat peak stability from filtered BVP trace
+  // Use the fused time-domain BVP trace for beat regularity & oscilloscope display
+  const bvp = new Float64Array(n);
+  const stdP = Math.max(1e-6, stdOf(bvpPos));
+  const stdC = Math.max(1e-6, stdOf(bvpChrom));
+  for (let i = 0; i < n; i++) {
+    bvp[i] = 0.5 * (bvpPos[i] / stdP + bvpChrom[i] / stdC);
+  }
+
   const peaks: number[] = [];
   const minLag = Math.max(6, Math.round((fs * 60) / 165));
   for (let i = 2; i < n - 2; i++) {
@@ -325,8 +465,6 @@ export function analyzeRppgSamples(samples: RgbFrameSample[]): RppgResult {
     pulseWave[k] = clamp(bvp[srcIdx] / maxAbs, -1, 1);
   }
 
-  // Derive Vitality ("生命力", 15..99):
-  // Combines optical pulse clarity (perfusion SNR), rhythm harmony, and energetic BPM band
   const bpmRounded = Math.round(clamp(bestBpm, 48, 156));
   const bpmEnergy =
     bpmRounded >= 62 && bpmRounded <= 102
@@ -335,14 +473,10 @@ export function analyzeRppgSamples(samples: RgbFrameSample[]): RppgResult {
         ? clamp(0.88 - (bpmRounded - 102) / 110, 0.45, 0.92)
         : clamp(0.68 - (62 - bpmRounded) / 60, 0.35, 0.72);
 
-  const vitalityRaw =
-    22 +
-    snr * 42 +
-    rhythmStability * 20 +
-    bpmEnergy * 15;
+  const vitalityRaw = 22 + snr * 42 + rhythmStability * 20 + bpmEnergy * 15;
   const vitality = Math.round(clamp(vitalityRaw, 15, 99));
 
-  const opticalLock = !isEdgePeak && snr >= 0.30 && samples.length >= 60;
+  const opticalLock = !isEdgePeak && snr >= 0.34 && samples.length >= 75;
 
   return {
     bpm: bpmRounded,
@@ -369,7 +503,6 @@ export function buildFallbackRppg(
   const cycles = clamp((bpm / 60) * 2.2, 1.8, 4.5);
   for (let i = 0; i < 32; i++) {
     const phase = ((i / 31) * cycles) % 1;
-    // Classic dicrotic notch pulse shape
     const systolic = Math.exp(-Math.pow((phase - 0.22) / 0.09, 2));
     const dicrotic = 0.42 * Math.exp(-Math.pow((phase - 0.46) / 0.13, 2));
     wave.push(clamp((systolic + dicrotic) * 1.4 - 0.45, -1, 1));
@@ -384,4 +517,3 @@ export function buildFallbackRppg(
     opticalLock: false,
   };
 }
-

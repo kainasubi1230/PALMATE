@@ -1,10 +1,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
+import { rankHandMatches, type HandMatchCandidate } from '../engine/handSignature';
 import type {
   BioReadout,
   BodyStyle,
   CharacterGenes,
   HandArchetype,
+  HandSignature,
   MotionStyle,
   PalmateCharacter,
   PalmateStats,
@@ -31,6 +33,7 @@ export interface MateRow {
   bio: BioReadout;
   palm_sigil: number[][] | null;
   palm_preview: number[][] | null;
+  hand_signature?: HandSignature | null;
   unlocked_moves: string[];
   equipped_moves: string[];
   level: number;
@@ -96,6 +99,7 @@ function characterToRow(char: PalmateCharacter, deviceId: string): MateRow {
     bio: char.bio,
     palm_sigil: char.palmSigil ?? null,
     palm_preview: char.palmPreview ?? null,
+    hand_signature: char.handSignature ?? null,
     unlocked_moves: char.unlockedMoves,
     equipped_moves: char.equippedMoves,
     level: char.level,
@@ -125,6 +129,7 @@ function rowToCharacter(row: MateRow): PalmateCharacter {
     bio: row.bio,
     palmSigil: row.palm_sigil ?? undefined,
     palmPreview: row.palm_preview ?? undefined,
+    handSignature: row.hand_signature ?? undefined,
     unlockedMoves: Array.isArray(row.unlocked_moves) ? row.unlocked_moves : [],
     equippedMoves: Array.isArray(row.equipped_moves) ? row.equipped_moves : [],
     level: typeof row.level === 'number' ? Math.max(1, Math.min(10, row.level)) : 1,
@@ -273,6 +278,34 @@ export async function fetchOnlineMatesFromDb(
     const { data, error } = await query;
     if (error || !Array.isArray(data)) return [];
     return (data as MateRow[]).map(rowToRival);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Biometric Hand Login lookup: compares a freshly scanned HandSignature
+ * (+ palmSigil) against mates stored in Supabase and returns top matches.
+ */
+export async function findMatchingMatesInDb(
+  probeSig: HandSignature,
+  probeSigil?: number[][],
+  minPct = 58,
+  limit = 3
+): Promise<HandMatchCandidate[]> {
+  const client = getSupabaseClient();
+  if (!client) return [];
+
+  try {
+    const { data, error } = await client
+      .from('mates')
+      .select('*')
+      .order('updated_at', { ascending: false })
+      .limit(80);
+
+    if (error || !Array.isArray(data) || data.length === 0) return [];
+    const mates = (data as MateRow[]).map(rowToCharacter);
+    return rankHandMatches(probeSig, probeSigil, mates, minPct, limit);
   } catch {
     return [];
   }

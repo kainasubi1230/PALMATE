@@ -183,6 +183,20 @@ export interface MinigameReward {
   newLevel: number;
 }
 
+/** Scale/rotation-invariant biometric signature used for Hand Login matching. */
+export interface HandSignature {
+  /** Schema version for forward compatibility */
+  v: 1;
+  /** 16D skeletal bone-ratio vector from 21 MediaPipe landmarks (empty if fallback) */
+  vec: number[];
+  /** Left/right orientation sign from palm cross product (-1 | 0 | 1) */
+  handedness: -1 | 0 | 1;
+  /** 6D silhouette/crease fallback features from HandFeatures */
+  fallback: number[];
+  /** Number of confirmed scans blended via EMA */
+  samples: number;
+}
+
 export interface PalmateCharacter {
   id: string;
   name: string;
@@ -196,6 +210,7 @@ export interface PalmateCharacter {
   traits: [string, string, string];
   bio: BioReadout;
   palmSigil?: number[][];
+  handSignature?: HandSignature;
   unlockedMoves: string[];
   equippedMoves: string[];
   level: number;       // 1..10

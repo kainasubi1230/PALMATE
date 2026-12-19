@@ -110,6 +110,21 @@ const DropBanner: React.FC<{ move: MoveDef | null }> = ({ move }) => {
   );
 };
 
+const RESULT_EXIT_GUARD_MS = 650;
+
+function useResultExitReady(over: boolean): boolean {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!over) {
+      setReady(false);
+      return;
+    }
+    const id = setTimeout(() => setReady(true), RESULT_EXIT_GUARD_MS);
+    return () => clearTimeout(id);
+  }, [over]);
+  return ready;
+}
+
 const RewardFooter: React.FC<{ reward: MinigameReward | null }> = ({ reward }) => {
   if (!reward) return null;
   if (reward.leveledUp) {
@@ -158,10 +173,16 @@ export const DropCatchGame: React.FC<DropCatchProps> = ({
   const [reward, setReward] = useState<MinigameReward | null>(null);
 
   const laneRef = useRef(2);
+  const itemsRef = useRef<DropItem[]>([]);
   const scoreRef = useRef(0);
   const livesRef = useRef(3);
   const nextIdRef = useRef(1);
   const reportedRef = useRef(false);
+  const exitReady = useResultExitReady(over);
+
+  const safeExit = useCallback(() => {
+    if (exitReady) onExit();
+  }, [exitReady, onExit]);
 
   const moveLeft = useCallback(() => {
     if (over) return;
@@ -182,60 +203,64 @@ export const DropCatchGame: React.FC<DropCatchProps> = ({
     const speedMs = Math.max(210, 420 - score * 12);
 
     const timer = setInterval(() => {
-      setItems((prev) => {
-        const next: DropItem[] = [];
-        let gained = 0;
-        let damaged = 0;
+      const prev = itemsRef.current;
+      const next: DropItem[] = [];
+      let gained = 0;
+      let damaged = 0;
 
-        for (const it of prev) {
-          const nextRow = it.row + 1;
-          if (nextRow >= ROWS - 1) {
-            if (it.lane === laneRef.current) {
-              if (it.kind === 'star') gained++;
-              else damaged++;
-            } else if (it.kind === 'star') {
-              damaged++;
-            }
-          } else {
-            next.push({ ...it, row: nextRow });
+      for (const it of prev) {
+        const nextRow = it.row + 1;
+        if (nextRow >= ROWS - 1) {
+          if (it.lane === laneRef.current) {
+            if (it.kind === 'star') gained++;
+            else damaged++;
+          } else if (it.kind === 'star') {
+            damaged++;
           }
+        } else {
+          next.push({ ...it, row: nextRow });
         }
+      }
 
-        if (gained > 0) {
-          scoreRef.current += gained;
-          setScore(scoreRef.current);
-          playSfx('coin');
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-        }
-        if (damaged > 0) {
-          livesRef.current = Math.max(0, livesRef.current - damaged);
-          setLives(livesRef.current);
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-          if (livesRef.current <= 0) {
-            setOver(true);
-            if (!reportedRef.current) {
-              reportedRef.current = true;
-              const res = onComplete(scoreRef.current);
-              setReward(res);
-              playSfx(res.move || res.leveledUp ? 'get' : 'lose');
-            }
-          } else {
-            playSfx('miss');
+      if (gained > 0) {
+        scoreRef.current += gained;
+        setScore(scoreRef.current);
+        playSfx('coin');
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      }
+      if (damaged > 0) {
+        livesRef.current = Math.max(0, livesRef.current - damaged);
+        setLives(livesRef.current);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        if (livesRef.current <= 0) {
+          clearInterval(timer);
+          itemsRef.current = next;
+          setItems(next);
+          setOver(true);
+          if (!reportedRef.current) {
+            reportedRef.current = true;
+            const res = onComplete(scoreRef.current);
+            setReward(res);
+            playSfx(res.move || res.leveledUp ? 'get' : 'lose');
           }
+          return;
+        } else {
+          playSfx('miss');
         }
+      }
 
-        if (livesRef.current > 0 && Math.random() < 0.72) {
-          const spawnLane = Math.floor(Math.random() * LANES);
-          const isSpike = Math.random() < 0.28;
-          next.push({
-            id: nextIdRef.current++,
-            lane: spawnLane,
-            row: 0,
-            kind: isSpike ? 'spike' : 'star',
-          });
-        }
-        return next;
-      });
+      if (livesRef.current > 0 && Math.random() < 0.72) {
+        const spawnLane = Math.floor(Math.random() * LANES);
+        const isSpike = Math.random() < 0.28;
+        next.push({
+          id: nextIdRef.current++,
+          lane: spawnLane,
+          row: 0,
+          kind: isSpike ? 'spike' : 'star',
+        });
+      }
+      itemsRef.current = next;
+      setItems(next);
     }, speedMs);
 
     return () => clearInterval(timer);
@@ -247,7 +272,8 @@ export const DropCatchGame: React.FC<DropCatchProps> = ({
         leftLabel: '',
         centerLabel: 'HOME',
         rightLabel: '',
-        onCenter: onExit,
+        centerDisabled: !exitReady,
+        onCenter: safeExit,
       });
     } else {
       onControlsChange({
@@ -259,7 +285,7 @@ export const DropCatchGame: React.FC<DropCatchProps> = ({
         instantTrigger: true,
       });
     }
-  }, [moveLeft, moveRight, onControlsChange, onExit, over]);
+  }, [exitReady, moveLeft, moveRight, onControlsChange, over, safeExit]);
 
   const sprite = buildCharacterSprite(
     character.genes,
@@ -287,7 +313,7 @@ export const DropCatchGame: React.FC<DropCatchProps> = ({
 
       {over ? (
         <>
-          <Pressable style={styles.resultBox} onPress={onExit}>
+          <Pressable style={styles.resultBox} onPress={safeExit}>
             <Text style={styles.bigResult}>GAME OVER</Text>
             <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.card} gap={0.5} />
             <Text style={styles.scoreSummary}>
@@ -368,6 +394,18 @@ export const TimingSlashGame: React.FC<TimingGameProps> = ({
   const dirRef = useRef(1);
   const scoreRef = useRef(0);
   const reportedRef = useRef(false);
+  const roundTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const exitReady = useResultExitReady(over);
+
+  const safeExit = useCallback(() => {
+    if (exitReady) onExit();
+  }, [exitReady, onExit]);
+
+  useEffect(() => {
+    return () => {
+      if (roundTimerRef.current) clearTimeout(roundTimerRef.current);
+    };
+  }, []);
 
   const halfZone = round <= 2 ? 2 : 1;
   const speedMs = Math.max(42, 95 - round * 11);
@@ -413,7 +451,7 @@ export const TimingSlashGame: React.FC<TimingGameProps> = ({
     scoreRef.current += pts;
     setScore(scoreRef.current);
 
-    setTimeout(() => {
+    roundTimerRef.current = setTimeout(() => {
       if (round >= MAX_ROUNDS) {
         setOver(true);
         setPaused(false);
@@ -437,19 +475,19 @@ export const TimingSlashGame: React.FC<TimingGameProps> = ({
         leftLabel: '',
         centerLabel: 'HOME',
         rightLabel: '',
-        onCenter: onExit,
+        centerDisabled: !exitReady,
+        onCenter: safeExit,
       });
     } else {
       onControlsChange({
         leftLabel: '',
         centerLabel: 'STOP',
-        rightLabel: 'EXIT',
+        rightLabel: '',
         onCenter: handleStop,
-        onRight: onExit,
         instantTrigger: true,
       });
     }
-  }, [handleStop, onControlsChange, onExit, over]);
+  }, [exitReady, handleStop, onControlsChange, over, safeExit]);
 
   const pose = over
     ? score >= 8 || reward?.move || reward?.leveledUp
@@ -471,7 +509,7 @@ export const TimingSlashGame: React.FC<TimingGameProps> = ({
 
       {over ? (
         <>
-          <Pressable style={styles.resultBox} onPress={onExit}>
+          <Pressable style={styles.resultBox} onPress={safeExit}>
             <Text style={styles.bigResult}>FINISH</Text>
             <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.card} gap={0.5} />
             <Text style={styles.scoreSummary}>
@@ -540,6 +578,11 @@ export const PulseBeatGame: React.FC<PulseBeatProps> = ({
   const tappedThisBeatRef = useRef(false);
   const scoreRef = useRef(0);
   const reportedRef = useRef(false);
+  const exitReady = useResultExitReady(over);
+
+  const safeExit = useCallback(() => {
+    if (exitReady) onExit();
+  }, [exitReady, onExit]);
 
   const finishGame = useCallback(() => {
     setOver(true);
@@ -619,19 +662,19 @@ export const PulseBeatGame: React.FC<PulseBeatProps> = ({
         leftLabel: '',
         centerLabel: 'HOME',
         rightLabel: '',
-        onCenter: onExit,
+        centerDisabled: !exitReady,
+        onCenter: safeExit,
       });
     } else {
       onControlsChange({
         leftLabel: '',
         centerLabel: 'BEAT',
-        rightLabel: 'EXIT',
+        rightLabel: '',
         onCenter: handleTapBeat,
-        onRight: onExit,
         instantTrigger: true,
       });
     }
-  }, [handleTapBeat, onControlsChange, onExit, over]);
+  }, [exitReady, handleTapBeat, onControlsChange, over, safeExit]);
 
   const sprite = buildCharacterSprite(
     character.genes,
@@ -648,7 +691,7 @@ export const PulseBeatGame: React.FC<PulseBeatProps> = ({
 
       {over ? (
         <>
-          <Pressable style={styles.resultBox} onPress={onExit}>
+          <Pressable style={styles.resultBox} onPress={safeExit}>
             <Text style={styles.bigResult}>FINISH</Text>
             <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.card} gap={0.5} />
             <Text style={styles.scoreSummary}>

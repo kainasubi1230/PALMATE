@@ -26,6 +26,21 @@ interface CommonGameProps {
   onControlsChange: (controls: DeckControls) => void;
 }
 
+const RESULT_EXIT_GUARD_MS = 650;
+
+function useResultExitReady(over: boolean): boolean {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!over) {
+      setReady(false);
+      return;
+    }
+    const id = setTimeout(() => setReady(true), RESULT_EXIT_GUARD_MS);
+    return () => clearTimeout(id);
+  }, [over]);
+  return ready;
+}
+
 const RewardFooter: React.FC<{ reward: MinigameReward | null }> = ({ reward }) => {
   if (!reward) return null;
   if (reward.leveledUp) {
@@ -78,12 +93,18 @@ export const DashJumpGame: React.FC<CommonGameProps> = ({
   const [reward, setReward] = useState<MinigameReward | null>(null);
 
   const airRef = useRef(0);
+  const objsRef = useRef<RunnerObj[]>([]);
   const scoreRef = useRef(0);
   const livesRef = useRef(3);
   const ticksRef = useRef(0);
   const nextIdRef = useRef(1);
   const cooldownRef = useRef(1);
   const reportedRef = useRef(false);
+  const exitReady = useResultExitReady(over);
+
+  const safeExit = useCallback(() => {
+    if (exitReady) onExit();
+  }, [exitReady, onExit]);
 
   const finish = useCallback(() => {
     setOver(true);
@@ -112,55 +133,55 @@ export const DashJumpGame: React.FC<CommonGameProps> = ({
 
       const playerRow: 0 | 1 = airRef.current > 0 ? 0 : 1;
 
-      setObjs((prev) => {
-        const next: RunnerObj[] = [];
-        let gained = 0;
-        let hit = false;
+      const prev = objsRef.current;
+      const next: RunnerObj[] = [];
+      let gained = 0;
+      let hit = false;
 
-        for (const o of prev) {
-          const nc = o.col - 1;
-          if (nc === PLAYER_COL) {
-            if (o.row === playerRow) {
-              if (o.kind === 'star') gained += 2;
-              else hit = true;
-            } else if (o.kind === 'spike') {
-              // Cleared spike cleanly!
-              gained += 1;
-            }
-          } else if (nc >= 0) {
-            next.push({ ...o, col: nc });
+      for (const o of prev) {
+        const nc = o.col - 1;
+        if (nc === PLAYER_COL) {
+          if (o.row === playerRow) {
+            if (o.kind === 'star') gained += 2;
+            else hit = true;
+          } else if (o.kind === 'spike') {
+            // Cleared spike cleanly!
+            gained += 1;
           }
+        } else if (nc >= 0) {
+          next.push({ ...o, col: nc });
         }
+      }
 
-        if (gained > 0) {
-          scoreRef.current += gained;
-          setScore(scoreRef.current);
-          playSfx('coin');
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-        }
-        if (hit) {
-          livesRef.current = Math.max(0, livesRef.current - 1);
-          setLives(livesRef.current);
-          playSfx('hit');
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-        }
+      if (gained > 0) {
+        scoreRef.current += gained;
+        setScore(scoreRef.current);
+        playSfx('coin');
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      }
+      if (hit) {
+        livesRef.current = Math.max(0, livesRef.current - 1);
+        setLives(livesRef.current);
+        playSfx('hit');
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      }
 
-        // Spawn next obstacle with fair spacing
-        if (cooldownRef.current > 0) {
-          cooldownRef.current -= 1;
-        } else if (ticksRef.current < RUN_MAX_TICKS - 3) {
-          const r = Math.random();
-          if (r < 0.52) {
-            next.push({ id: nextIdRef.current++, col: RUN_COLS - 1, row: 1, kind: 'spike' });
-            cooldownRef.current = 2;
-          } else if (r < 0.82) {
-            next.push({ id: nextIdRef.current++, col: RUN_COLS - 1, row: 0, kind: 'star' });
-            cooldownRef.current = 1;
-          }
+      // Spawn next obstacle with fair spacing
+      if (cooldownRef.current > 0) {
+        cooldownRef.current -= 1;
+      } else if (ticksRef.current < RUN_MAX_TICKS - 3) {
+        const r = Math.random();
+        if (r < 0.52) {
+          next.push({ id: nextIdRef.current++, col: RUN_COLS - 1, row: 1, kind: 'spike' });
+          cooldownRef.current = 2;
+        } else if (r < 0.82) {
+          next.push({ id: nextIdRef.current++, col: RUN_COLS - 1, row: 0, kind: 'star' });
+          cooldownRef.current = 1;
         }
+      }
 
-        return next;
-      });
+      objsRef.current = next;
+      setObjs(next);
 
       if (airRef.current > 0) {
         airRef.current -= 1;
@@ -182,19 +203,19 @@ export const DashJumpGame: React.FC<CommonGameProps> = ({
         leftLabel: '',
         centerLabel: 'HOME',
         rightLabel: '',
-        onCenter: onExit,
+        centerDisabled: !exitReady,
+        onCenter: safeExit,
       });
     } else {
       onControlsChange({
         leftLabel: '',
         centerLabel: 'JUMP',
-        rightLabel: 'EXIT',
+        rightLabel: '',
         onCenter: triggerJump,
-        onRight: onExit,
         instantTrigger: true,
       });
     }
-  }, [onControlsChange, onExit, over, triggerJump]);
+  }, [exitReady, onControlsChange, over, safeExit, triggerJump]);
 
   const pose: SpritePose = over
     ? lives > 0 || reward?.move || reward?.leveledUp
@@ -227,7 +248,7 @@ export const DashJumpGame: React.FC<CommonGameProps> = ({
 
       {over ? (
         <>
-          <Pressable style={styles.resultBox} onPress={onExit}>
+          <Pressable style={styles.resultBox} onPress={safeExit}>
             <Text style={styles.bigResult}>{lives > 0 ? 'CLEAR!' : 'FINISH'}</Text>
             <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.card} gap={0.5} />
             <Text style={styles.scoreSummary}>
@@ -306,6 +327,11 @@ export const FlashMemoGame: React.FC<CommonGameProps> = ({
   const scoreRef = useRef(0);
   const reportedRef = useRef(false);
   const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const exitReady = useResultExitReady(over);
+
+  const safeExit = useCallback(() => {
+    if (exitReady) onExit();
+  }, [exitReady, onExit]);
 
   const clearTimers = useCallback(() => {
     for (const t of timersRef.current) clearTimeout(t);
@@ -410,7 +436,8 @@ export const FlashMemoGame: React.FC<CommonGameProps> = ({
         leftLabel: '',
         centerLabel: 'HOME',
         rightLabel: '',
-        onCenter: onExit,
+        centerDisabled: !exitReady,
+        onCenter: safeExit,
       });
     } else if (mode === 'INPUT') {
       onControlsChange({
@@ -424,13 +451,16 @@ export const FlashMemoGame: React.FC<CommonGameProps> = ({
       });
     } else {
       onControlsChange({
-        leftLabel: '',
-        centerLabel: '...',
-        rightLabel: 'EXIT',
-        onRight: onExit,
+        leftLabel: '◀',
+        centerLabel: '●',
+        rightLabel: '▶',
+        leftDisabled: true,
+        centerDisabled: true,
+        rightDisabled: true,
+        instantTrigger: true,
       });
     }
-  }, [handlePressPanel, mode, onControlsChange, onExit, over]);
+  }, [exitReady, handlePressPanel, mode, onControlsChange, over, safeExit]);
 
   const pose: SpritePose = over
     ? score >= 8 || reward?.move || reward?.leveledUp
@@ -452,7 +482,7 @@ export const FlashMemoGame: React.FC<CommonGameProps> = ({
 
       {over ? (
         <>
-          <Pressable style={styles.resultBox} onPress={onExit}>
+          <Pressable style={styles.resultBox} onPress={safeExit}>
             <Text style={styles.bigResult}>{round >= MEMO_ROUNDS && score >= 15 ? 'PERFECT!' : 'FINISH'}</Text>
             <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.card} gap={0.5} />
             <Text style={styles.scoreSummary}>
@@ -514,6 +544,11 @@ export const RapidRushGame: React.FC<CommonGameProps> = ({
 
   const tapsRef = useRef(0);
   const reportedRef = useRef(false);
+  const exitReady = useResultExitReady(over);
+
+  const safeExit = useCallback(() => {
+    if (exitReady) onExit();
+  }, [exitReady, onExit]);
 
   const computeScore = (n: number) => Math.min(16, Math.floor(n / 2.6));
 
@@ -556,7 +591,8 @@ export const RapidRushGame: React.FC<CommonGameProps> = ({
         leftLabel: '',
         centerLabel: 'HOME',
         rightLabel: '',
-        onCenter: onExit,
+        centerDisabled: !exitReady,
+        onCenter: safeExit,
       });
     } else {
       onControlsChange({
@@ -569,7 +605,7 @@ export const RapidRushGame: React.FC<CommonGameProps> = ({
         instantTrigger: true,
       });
     }
-  }, [mash, onControlsChange, onExit, over]);
+  }, [exitReady, mash, onControlsChange, over, safeExit]);
 
   const score = computeScore(taps);
   const pose: SpritePose = over
@@ -590,7 +626,7 @@ export const RapidRushGame: React.FC<CommonGameProps> = ({
 
       {over ? (
         <>
-          <Pressable style={styles.resultBox} onPress={onExit}>
+          <Pressable style={styles.resultBox} onPress={safeExit}>
             <Text style={styles.bigResult}>{score >= 12 ? 'MAX POWER!' : 'FINISH'}</Text>
             <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.card} gap={0.5} />
             <Text style={styles.scoreSummary}>
@@ -646,6 +682,11 @@ export const GuardClashGame: React.FC<CommonGameProps> = ({
   const lockedRef = useRef(true);
   const reportedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const exitReady = useResultExitReady(over);
+
+  const safeExit = useCallback(() => {
+    if (exitReady) onExit();
+  }, [exitReady, onExit]);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current) {
@@ -747,7 +788,8 @@ export const GuardClashGame: React.FC<CommonGameProps> = ({
         leftLabel: '',
         centerLabel: 'HOME',
         rightLabel: '',
-        onCenter: onExit,
+        centerDisabled: !exitReady,
+        onCenter: safeExit,
       });
     } else {
       onControlsChange({
@@ -760,7 +802,7 @@ export const GuardClashGame: React.FC<CommonGameProps> = ({
         instantTrigger: true,
       });
     }
-  }, [onControlsChange, onExit, over, parry]);
+  }, [exitReady, onControlsChange, over, parry, safeExit]);
 
   const sprite = buildCharacterSprite(
     character.genes,
@@ -777,7 +819,7 @@ export const GuardClashGame: React.FC<CommonGameProps> = ({
 
       {over ? (
         <>
-          <Pressable style={styles.resultBox} onPress={onExit}>
+          <Pressable style={styles.resultBox} onPress={safeExit}>
             <Text style={styles.bigResult}>{score >= 12 ? 'IRON WALL!' : 'FINISH'}</Text>
             <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.card} gap={0.5} />
             <Text style={styles.scoreSummary}>

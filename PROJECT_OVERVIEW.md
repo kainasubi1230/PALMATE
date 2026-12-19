@@ -25,7 +25,7 @@
 
 - AIっぽさや余計な説明文を排し、**記号とドット絵だけで直感的に伝わる**佇まい
 - 小さな液晶窓の中で、**本人の心拍リズム（BPM）そのままに息づき動き続ける**相棒
-- ログインやサーバー不要で、**「ちょっと手見せて！」とその場で友達の手をスキャン → 見せ合い → 即バトル**まで完結する“持ち歩ける見世物小屋”
+- アカウント登録やパスワードは一切不要。**起動したら手をかざすだけで自分の相棒にログイン（HAND LOGIN）**でき、「ちょっと手見せて！」から見せ合い・リアルタイム対戦まで完結する“持ち歩ける見世物小屋”
 
 ---
 
@@ -33,24 +33,27 @@
 
 ```mermaid
 flowchart LR
-  SCAN["SCAN<br/>手をかざす (CV + rPPG + IMU)"] --> MATE["HOME<br/>心拍リズムで生きる相棒"]
+  TITLE["TITLE<br/>起動時ログアウト開始"] --> SCAN["SCAN<br/>手スキャン (CV + rPPG + IMU)"]
+  SCAN -->|"HAND MATCH / NEW"| MATE["HOME<br/>心拍リズムで生きる相棒"]
   MATE --> PLAY["PLAY<br/>7種ランダムミニゲーム"]
-  PLAY -->|"技ドロップ (全36種)"| DATA["DATA<br/>2×2 技カスタム / PALM / BIO"]
-  DATA --> VS["VS<br/>友達の手 or 9文字CODEで対戦"]
+  PLAY -->|"技ドロップ (全36種) + EXP"| DATA["DATA<br/>Lv育成 / 2×2 技カスタム / PALM / BIO"]
+  DATA --> VS["VS<br/>ONLINE / ROOM / LOCAL 対戦"]
   VS --> MATE
 ```
 
-### SCAN（手のひらスキャン & 命名）
-- 内カメラで約4.8秒間、手のひらをリアルタイム計測。
-- 21点ランドマークによる骨格トラッキングと、手のひら中央領域からの30fps非接触rPPGオシロスコープ波形、60Hz加速度/ジャイロ計測を同時実行。
-- 抽出された32×32の **`PALM MAP`**（手相・輪郭プレビュー）を確認したあと、自分の手で相棒に名前を付けて誕生させます。
+### SCAN（手のひらスキャン・HAND LOGIN・再スキャン）
+- アプリ起動時は毎回ログアウト状態の **`TITLE`** から開始し、**「手をかざすこと」そのものがログイン体験**になります。
+- 内カメラで約 **6.4秒間**、21点ランドマーク骨格トラッキング・96×96 ROI 非接触rPPGオシロスコープ波形・60Hz加速度/ジャイロを同時計測。
+- **HAND LOGIN（手の生体ログイン）**: 抽出した16次元骨格比率ベクトル（距離・回転不変）＋手相シジルを Supabase DB と照合し、一致候補が見つかると **`HAND MATCH XX%`** を表示。**`▶ LOGIN`** でそのまま過去キャラへ復帰（最新BPM更新＆手の特徴をEMA学習）、**`+ NEW`** で新規作成へ進めます。
+- すでにログイン中の `SCAN` からは、**`RESCAN`**（相棒そのままにBPM/生体データのみ更新）と **`HAND LOGIN / NEW`**（別キャラへ切替・新規誕生）を選択可能。
+- 新規誕生時は 32×32 の **`PALM MAP`** を確認したあと、自分の手で相棒に命名します。
 
 ### HOME（液晶の相棒と過ごす）
 - 測定した **BPM（心拍数）に同期した呼吸・鼓動アニメーション** と、手の癖に応じたモーション（`BOUNCE` / `FLOAT` / `STOMP` / `QUIRK`）。
-- **物理おもちゃギミック 3種**:
+- **物理おもちゃギミック 3種（すべて8×8ドット絵エフェクト）**:
   - **`GYRO`**: ONにしてスマホを傾けると相棒が液晶内をずるずる滑り、壁にぶつかると跳ね返る
-  - **`SLEEP`**: スマホを伏せると液晶が反転（消灯）して `☾` とゆっくりした `Zzz` で眠り、起こすとねぼけ顔（`?`）で目を覚ます
-  - **`SHAKE`**: スマホを軽く振ると目がグルグル（`× ×`）になって震え、ドット絵の小物（★ / ♥ / トロフィー）を落とす（タップで回収）
+  - **`SLEEP`**: スマホを伏せると液晶が反転（消灯）してドット絵の三日月と膨らむ寝息の泡で眠り、起こすとねぼけ顔で目を覚ます
+  - **`SHAKE`**: スマホを軽く振ると回転する星エフェクトとともに震え、ドット絵の小物（★ / ♥ / トロフィー）を落とす（タップで回収）
 - 下部ドックは **`PLAY | VS | HOME | DATA | SCAN`** の5タブ構成（中央 `HOME` がデフォルト）。
 
 ### PLAY（7種ランダムミニゲーム × 技ハント & 育成）
@@ -67,14 +70,17 @@ flowchart LR
 | **RAPID RUSH** | 7秒連打パワーチャージ | **連撃 (`×2-3`)**・反動超火力系 |
 | **GUARD CLASH** | 3方向（`◀ ▼ ▶`）パリィ反応ゲーム | 防御特化・カウンター系 |
 
-### DATA（ステータス確認 & 1タップ技組み替え）
-- **`MATE` タブ**: プロフィール・コード・ステータスに加え、画面下部の **2×2 `WAZA` グリッド** から1タップで所持技（全36種）を直感的に組み替え可能。
+### DATA（育成・ステータス割り振り & 1タップ技組み替え）
+- **`MATE` タブ**: プロフィール・6文字DB ID（`XXX-XXX`）・勝利数（`☆`）・`LV / EXP`・ステータスを表示。レベルアップで得た **`PT`** は画面内の `+` ボタンで `ATK` / `SPD` / `DEF` へ自由に割り振り可能。下部の **2×2 `WAZA` グリッド** から1タップで所持技（全36種）を組み替えられます。
 - **`PALM` タブ**: スキャン時に抽出した 32×32 の手相・輪郭マップと特徴を表示。
 - **`BIO` タブ**: 心拍波形（PulseScope）・BPM・生命力（`VIT`）・安定度（`STB`）・微細震え周波数（`TRM`）を表示。
 
-### VS（初代携帯機風 ターン制コマンドバトル）
-- **友達の手をその場でスキャン**、**Supabase DB に同期された実キャラ一覧（`●`）**、または **6文字の DB ID（`XXX-XXX`）** から、名前・本人の手相刻印・装備技4つ・育成ボーナスまで丸ごと再現して対戦可能。
+### VS（リアルタイム通信対戦 & 初代携帯機風バトル）
+- **`ONLINE`（オンラインマッチ）**: Supabase Realtime の待機ルームへ自動マッチングし、世界中のプレイヤーとリアルタイムにターン制対戦。
+- **`ROOM`（ルームマッチ）**: 4桁のルーム番号を作成・共有して友達同士で即リアルタイム対戦。
+- **`LOCAL`（ローカル対戦）**: その場で**友達の手をスキャン**、**Supabase DB に同期された実キャラ一覧（`●`）**、または **6文字の DB ID（`XXX-XXX`）** から、名前・本人の手相刻印・装備技4つ・育成値まで丸ごと再現して対戦可能。
 - 右上に相手・左下に自分の斜め対峙レイアウト、下部に **2×2 コマンドグリッド** と記号ベースの2行メッセージ枠を配置。
+- **初代携帯機風バトル演出**: 攻撃時の踏み込みモーション、ヒット時の3回点滅＆ステージ揺れ、ダメージ/回復/急所/効果バツグンのフローティング表示、滑らかに減るHPバーを搭載。
 - 属性相性（`■ FIST` / `◆ BLADE` / `≈ WAVE` / `◎ CORE`）、先制技 (`»`)、連続攻撃 (`×2-3`)、急所特化 (`★`)、HP吸収 (`+♥`)、反動 (`-♥`)、BPM連動技 (`♥`)、能力ランク上下 (`-2〜+2`)、PP管理（切れ時は `ワルアガキ`）を実装。
 
 ---
@@ -87,17 +93,20 @@ flowchart LR
 - **ハンドトラッキング & 画像認識**:
   - `react-native-webview` 上の `@mediapipe/tasks-vision`（21点 3D HandLandmarker）＋ フォールバック用ネイティブ `expo-camera` ＆ 適応色空間/BFS切り抜き
   - **Multi-Scale Frangi Vesselness**（`σ = 1.0, 1.6, 2.4`）＋ **Zhang-Suen 細線化** による手相シワ抽出と 8×6 `palmSigil` 生成
+- **手の生体ログイン（HAND LOGIN）**:
+  - 21点ランドマークの骨チェーン長から算出する **16次元骨格比率ベクトル**（2D:4D比・各指比・手のひら比・指節比・左右判定）＋ 8×6 手相シジル照合＋ログインごとの **EMA継続学習**
 - **生体計測（Biometrics）**:
-  - **rPPG**: ランドマーク追従型・手のひら中央ROIからの30fps RGB取得 → 正規化POS法 → ゼロ位相デトレンド＆バンドパス（`0.85–2.5 Hz`）→ Hann窓DFT（`52–148 BPM`）＋ SNRロック判定
-  - **IMU**: `expo-sensors`（60Hz 加速度計＋ジャイロ）による静止安定度解析＆`HOME`の `GYRO` 傾き物理モード
+  - **rPPG**: フル解像度映像から手のひら中央を **96×96（9,216px）** 直接クロップ＋EMA平滑ROI＋皮膚ピクセルゲート（影・白飛び除外）→ 冒頭450ms安定待ち＆MADベース露出ジャンプ抑制 → **POS法＋CHROM法 幾何平均スペクトル融合**（Hann窓DFT `52–148 BPM`）＋ **2倍高調波ガード** ＋ 厳格SNRロック判定
+  - **IMU**: `expo-sensors`（60Hz 加速度計＋ジャイロ）による静止安定度解析＆`HOME`の `GYRO` / `SLEEP` / `SHAKE` 物理ギミック
 - **プロシージャルドット絵生成（テンプレートレス）**:
   - **Smooth-Min SDF** による8種の完全別骨格（`BLOB` / `BIPED` / `WISP` / `BEAST` / `WINGED` / `ORB` / `GOLEM` / `SERPENT`）
   - 2次ベジェ曲線パーツ（頭パーツ8種・翼/尻尾/リング）＋ セルオートマトン整形 ＋ Bayer 2×2 ディザ陰影 ＋ 頭部空洞への顔自動アンカー ＋ 本人の手相刻印
 - **8bit レトロ音源**:
   - `expo-audio` による矩形波・三角波・8bitノイズ合成の専用20種 `.wav` 効果音バンク＋本体右上のミュート切替（`♪` / `✕`）
-- **バックエンド & DB**:
-  - **Supabase (PostgreSQL)**（`@supabase/supabase-js`）＋ ローカル `AsyncStorage` オフラインファースト同期
-  - 名前・リアル手相シジル（8×6）・PALM MAP（32×32）・全遺伝子・心拍データ・装備技4つ・育成値・戦績を `mates` テーブルへ欠損なく保存し、6文字IDおよび一覧から即対戦可能
+- **バックエンド & リアルタイム通信**:
+  - **Supabase (PostgreSQL + Realtime)**（`@supabase/supabase-js`）＋ ローカル `AsyncStorage` オフラインキャッシュ
+  - `mates` テーブルに全個体情報（名前・手相シジル・PALM MAP・`hand_signature`・全遺伝子・心拍データ・Lv/EXP/PT・装備技4つ・戦績）を欠損なく保存
+  - `battle_rooms` テーブル＋決定論シード（`mulberry32`）で `ONLINE` / `ROOM` リアルタイムPvPを完全同期
 
 ---
 
@@ -105,33 +114,44 @@ flowchart LR
 
 ```text
 PALMATE/
-├── App.tsx                             # 画面遷移・状態管理・ハードウェア3ボタン統合
+├── App.tsx                             # 画面遷移・起動時ログアウト制御・ハードウェア3ボタン統合
+├── assets/
+│   └── sfx/                            # 8bit合成効果音 20種 (.wav)
+├── supabase/
+│   └── schema.sql                      # Supabase DBスキーマ (mates / battle_rooms + RLS)
 └── src/
     ├── components/
-    │   ├── HandheldShell.tsx           # 携帯機シェル＆触覚3ボタン (A/B/C)
+    │   ├── HandheldShell.tsx           # 携帯機シェル＆触覚3ボタン (A/B/C) + 音量トグル
     │   ├── LcdMatrix.tsx               # モノクロドットマトリクス描画
     │   ├── LcdUI.tsx                   # 共通レトロLCD UIパーツ
     │   ├── PulseScope.tsx              # リアルタイム心拍波形オシロスコープ
-    │   └── RppgCameraSensor.tsx        # MediaPipe 21点追跡 + rPPGカメラセンサー
+    │   └── RppgCameraSensor.tsx        # MediaPipe 21点追跡 + 96×96皮膚ROI rPPGセンサー
     ├── engine/
     │   ├── handPixelCore.ts            # 手マスク・指比・Frangi手相・細線化コア
     │   ├── handAnalyzer.ts             # 画像デコード＆特徴量パイプライン
-    │   ├── rppgCore.ts                 # POS rPPG心拍・生命力抽出エンジン
+    │   ├── handSignature.ts            # 16次元骨格ベクトル抽出・HAND LOGIN照合・EMA学習
+    │   ├── rppgCore.ts                 # POS+CHROM融合 rPPG心拍・生命力抽出エンジン
     │   ├── sensorCore.ts               # IMU静止度・震え解析
     │   ├── bioFusion.ts                # 光学計測＋IMUセンサー融合
-    │   ├── characterGenerator.ts       # 手の特徴量→遺伝子・ステータス・9文字CODE変換
+    │   ├── characterGenerator.ts       # 手の特徴量→遺伝子・ステータス・6文字DB ID生成
     │   ├── proceduralCreature.ts       # 8骨格 Smooth-Min SDF ドット絵合成エンジン
-    │   ├── spriteRenderer.ts           # スプライト出力＆8×8ドットアイコン集
-    │   └── moves.ts                    # 全36技データベース・記号表記・相性/ドロップ計算
+    │   ├── spriteRenderer.ts           # スプライト出力＆8×8ドット絵アイコン集
+    │   ├── moves.ts                    # 全36技データベース・記号表記・相性/ドロップ計算
+    │   ├── progression.ts              # Lv.1〜10 EXPカーブ＆ステータスポイント計算
+    │   └── soundEngine.ts              # expo-audio 8bit効果音再生＆ミュート永続化
     ├── screens/
-    │   ├── TitleScreen.tsx             # 起動画面
-    │   ├── ScanScreen.tsx              # スキャン・心拍計測・PALM MAP確認・命名
-    │   ├── HomeScreen.tsx              # ホーム画面（心拍同期キャラ＋5タブドック）
-    │   ├── InfoScreen.tsx              # DATA画面（MATE＋2×2技入替 / PALM / BIO）
+    │   ├── TitleScreen.tsx             # 起動画面（ログアウト開始）
+    │   ├── ScanScreen.tsx              # スキャン・HAND MATCHログイン・RESCAN・命名
+    │   ├── HomeScreen.tsx              # ホーム画面（心拍同期キャラ・GYRO/SLEEP/SHAKE・5タブ）
+    │   ├── InfoScreen.tsx              # DATA画面（MATE育成＆2×2技入替 / PALM / BIO）
     │   ├── MinigameScreens.tsx         # PLAY待機画面 + 3種のミニゲーム
     │   ├── ExtraMinigames.tsx          # 追加4種のミニゲーム
-    │   ├── VsMenuScreen.tsx            # ライバル一覧・手スキャン対戦・CODE対戦
-    │   └── BattleScreen.tsx            # GB風ターン制コマンドバトル
+    │   ├── VsMenuScreen.tsx            # ONLINE / ROOM / LOCAL 対戦メニュー
+    │   └── BattleScreen.tsx            # GB風ターン制コマンドバトル（演出強化＆通信同期）
+    ├── services/
+    │   ├── supabaseClient.ts           # Supabaseクライアント初期化
+    │   ├── mateRepository.ts           # matesテーブル同期・ID検索・HAND LOGIN照合
+    │   └── matchService.ts             # battle_rooms オンライン/ルームマッチ＆Realtime同期
     ├── storage/
     │   └── palmateStore.ts             # AsyncStorage永続化＆後方互換マイグレーション
     ├── theme/

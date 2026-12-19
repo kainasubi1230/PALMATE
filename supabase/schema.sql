@@ -20,6 +20,7 @@ create table if not exists public.mates (
   bio jsonb not null,
   palm_sigil jsonb,
   palm_preview jsonb,
+  hand_signature jsonb,
   unlocked_moves jsonb not null default '[]'::jsonb,
   equipped_moves jsonb not null default '[]'::jsonb,
   level integer not null default 1 check (level between 1 and 10),

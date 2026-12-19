@@ -52,8 +52,8 @@ function buildSensorHtml(facing: 'front' | 'back'): string {
   const oCtx = ov.getContext('2d');
 
   const sampleCanvas = document.createElement('canvas');
-  sampleCanvas.width = 64;
-  sampleCanvas.height = 64;
+  sampleCanvas.width = 96;
+  sampleCanvas.height = 96;
   const sCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
 
   const capCanvas = document.createElement('canvas');
@@ -81,9 +81,10 @@ function buildSensorHtml(facing: 'front' | 'back'): string {
   let lmAccum = null;
   let lmCount = 0;
   let startTime = 0;
-  let duration = 3600;
+  let duration = 6400;
   let lastTickSent = 0;
   let gRunningMean = null;
+  let smoothRoi = null;
 
   function post(obj) {
     try { window.ReactNativeWebView.postMessage(JSON.stringify(obj)); } catch (e) {}
@@ -180,37 +181,64 @@ function buildSensorHtml(facing: 'front' | 'back'): string {
   function samplePalmRgb(lm) {
     const vw = video.videoWidth || 320;
     const vh = video.videoHeight || 320;
-    // Draw full mirrored/unmirrored frame onto 64x64 sample canvas
-    sCtx.save();
-    if (MIRROR) { sCtx.translate(64, 0); sCtx.scale(-1, 1); }
-    sCtx.drawImage(video, 0, 0, vw, vh, 0, 0, 64, 64);
-    sCtx.restore();
 
-    let rx = 24, ry = 28, rw = 16, rh = 16;
+    // Compute normalized palm center & box size in displayed (mirrored) coords
+    let targetCx = 0.5;
+    let targetCy = 0.54;
+    let targetBox = 0.24;
     if (lm) {
-      // Track exact palm center from wrist + 4 knuckles!
       const palmIds = [0, 5, 9, 13, 17];
       let cx = 0, cy = 0;
       for (const id of palmIds) { cx += lm[id].x; cy += lm[id].y; }
-      cx = (cx / palmIds.length) * 64;
-      cy = (cy / palmIds.length) * 64;
-      const palmSpan = Math.hypot((lm[5].x - lm[17].x) * 64, (lm[5].y - lm[17].y) * 64);
-      const box = Math.max(8, Math.min(20, Math.round(palmSpan * 0.65)));
-      rx = Math.max(0, Math.min(64 - box, Math.round(cx - box * 0.5)));
-      ry = Math.max(0, Math.min(64 - box, Math.round(cy - box * 0.5)));
-      rw = box;
-      rh = box;
+      targetCx = cx / palmIds.length;
+      targetCy = cy / palmIds.length;
+      const palmSpan = Math.hypot(lm[5].x - lm[17].x, lm[5].y - lm[17].y);
+      targetBox = Math.max(0.14, Math.min(0.36, palmSpan * 0.68));
     }
 
-    const img = sCtx.getImageData(rx, ry, rw, rh).data;
-    let rSum = 0, gSum = 0, bSum = 0;
-    const n = rw * rh;
-    for (let i = 0; i < img.length; i += 4) {
-      rSum += img[i];
-      gSum += img[i + 1];
-      bSum += img[i + 2];
+    // Smooth ROI across frames to prevent landmark-jitter step noise in rPPG
+    if (!smoothRoi) {
+      smoothRoi = { cx: targetCx, cy: targetCy, box: targetBox };
+    } else {
+      const a = 0.14;
+      smoothRoi.cx += (targetCx - smoothRoi.cx) * a;
+      smoothRoi.cy += (targetCy - smoothRoi.cy) * a;
+      smoothRoi.box += (targetBox - smoothRoi.box) * a;
     }
-    return { r: rSum / n, g: gSum / n, b: bSum / n };
+
+    // Map smoothed ROI directly to full-resolution raw video coordinates (96x96 = 9,216 px)
+    const rawCx = MIRROR ? 1 - smoothRoi.cx : smoothRoi.cx;
+    const rawCy = smoothRoi.cy;
+    const side = Math.max(24, Math.min(Math.min(vw, vh), smoothRoi.box * Math.min(vw, vh)));
+    const sx = Math.max(0, Math.min(vw - side, rawCx * vw - side * 0.5));
+    const sy = Math.max(0, Math.min(vh - side, rawCy * vh - side * 0.5));
+
+    sCtx.drawImage(video, sx, sy, side, side, 0, 0, 96, 96);
+    const img = sCtx.getImageData(0, 0, 96, 96).data;
+
+    // Skin-pixel gate: exclude dark palm-crease shadows & clipped specular glare
+    let rSkin = 0, gSkin = 0, bSkin = 0, nSkin = 0;
+    let rAll = 0, gAll = 0, bAll = 0;
+    const total = 96 * 96;
+    for (let i = 0; i < img.length; i += 4) {
+      const r = img[i];
+      const g = img[i + 1];
+      const b = img[i + 2];
+      rAll += r;
+      gAll += g;
+      bAll += b;
+      if (r > 55 && g > 30 && r < 248 && g < 248 && b < 245 && r >= g * 0.92) {
+        rSkin += r;
+        gSkin += g;
+        bSkin += b;
+        nSkin++;
+      }
+    }
+
+    if (nSkin >= 400) {
+      return { r: rSkin / nSkin, g: gSkin / nSkin, b: bSkin / nSkin };
+    }
+    return { r: rAll / total, g: gAll / total, b: bAll / total };
   }
 
   function captureHandCrop(avgLm) {
@@ -316,11 +344,12 @@ function buildSensorHtml(facing: 'front' | 'back'): string {
   }
 
   window.startRppgScan = function(ms) {
-    duration = ms || 3600;
+    duration = ms || 6400;
     samples = [];
     lmAccum = null;
     lmCount = 0;
     gRunningMean = null;
+    smoothRoi = null;
     lastTickSent = 0;
     startTime = performance.now();
     scanning = true;

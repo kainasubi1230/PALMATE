@@ -27,6 +27,11 @@ import {
   type DecodedHandBuffer,
 } from '../engine/handAnalyzer';
 import { fuseBio } from '../engine/bioFusion';
+import {
+  blendHandSignature,
+  extractHandSignature,
+  type HandMatchCandidate,
+} from '../engine/handSignature';
 import { analyzeRppgSamples, type RgbFrameSample, type RppgResult } from '../engine/rppgCore';
 import { analyzeImuSamples, type ImuSample, type SensorBiometrics } from '../engine/sensorCore';
 import {
@@ -36,6 +41,7 @@ import {
 } from '../engine/characterGenerator';
 import { buildCharacterSprite } from '../engine/spriteRenderer';
 import { playSfx } from '../engine/soundEngine';
+import { findMatchingMatesInDb } from '../services/mateRepository';
 import {
   LCD,
   LCD_BORDER,
@@ -48,6 +54,7 @@ import type {
   BioReadout,
   HandFeatures,
   HandLandmark,
+  HandSignature,
   PalmateCharacter,
   RivalRecord,
   ScanQualityHint,
@@ -56,20 +63,26 @@ import type {
 interface ScanScreenProps {
   mode: 'self' | 'rival';
   canCancel: boolean;
+  existingPlayer?: PalmateCharacter | null;
   onCompleteSelf: (character: PalmateCharacter) => void;
+  onRescanBio?: (bio: BioReadout, handSignature?: HandSignature) => void;
   onCompleteRival: (rival: RivalRecord) => void;
   onCancel: () => void;
   onControlsChange: (controls: DeckControls) => void;
 }
 
 type ScanStage =
+  | 'CHOOSE_MODE'
   | 'CAMERA'
   | 'MEASURING'
   | 'SCANNING'
+  | 'HAND_MATCH'
   | 'CHECK_MAP'
   | 'MORPH'
   | 'REVEAL'
+  | 'RESCAN_DONE'
   | 'ERROR';
+type ScanIntent = 'rescan' | 'new';
 type Sensitivity = -1 | 0 | 1;
 
 const QUALITY_TEXT: Record<ScanQualityHint, string> = {
@@ -84,11 +97,14 @@ const EMPTY_WAVE = new Array(28).fill(0);
 export const ScanScreen: React.FC<ScanScreenProps> = ({
   mode,
   canCancel,
+  existingPlayer = null,
   onCompleteSelf,
+  onRescanBio,
   onCompleteRival,
   onCancel,
   onControlsChange,
 }) => {
+  const canRescan = mode === 'self' && existingPlayer !== null;
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView | null>(null);
   const rppgRef = useRef<RppgCameraHandle | null>(null);
@@ -98,7 +114,9 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
   const [trackerReady, setTrackerReady] = useState(false);
   const [handDetected, setHandDetected] = useState(false);
   const [facing, setFacing] = useState<'front' | 'back'>('front');
-  const [stage, setStage] = useState<ScanStage>('CAMERA');
+  const [scanIntent, setScanIntent] = useState<ScanIntent>(canRescan ? 'rescan' : 'new');
+  const [choiceIdx, setChoiceIdx] = useState(0);
+  const [stage, setStage] = useState<ScanStage>(canRescan ? 'CHOOSE_MODE' : 'CAMERA');
   const [scanRow, setScanRow] = useState(0);
   const [sensitivity, setSensitivity] = useState<Sensitivity>(0);
 
@@ -107,6 +125,7 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
 
   const decodedBufferRef = useRef<DecodedHandBuffer | null>(null);
   const landmarksRef = useRef<HandLandmark[] | null>(null);
+  const handSigRef = useRef<HandSignature | null>(null);
   const rppgResultRef = useRef<RppgResult | null>(null);
   const imuBioRef = useRef<SensorBiometrics>({
     steadiness: 0.65,
@@ -125,6 +144,8 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
   const [bio, setBio] = useState<BioReadout | null>(null);
   const [selfResult, setSelfResult] = useState<PalmateCharacter | null>(null);
   const [rivalResult, setRivalResult] = useState<RivalRecord | null>(null);
+  const [handMatches, setHandMatches] = useState<HandMatchCandidate[]>([]);
+  const [matchIdx, setMatchIdx] = useState(0);
   const [nameInput, setNameInput] = useState('');
   const [namePromptErr, setNamePromptErr] = useState(false);
   const nameInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
@@ -196,7 +217,7 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
   }, [stopImuRecording]);
 
   useEffect(() => {
-    if (stage !== 'REVEAL') return;
+    if (stage !== 'REVEAL' && stage !== 'HAND_MATCH' && stage !== 'RESCAN_DONE') return;
     const periodMs = bio ? Math.max(280, Math.min(700, Math.round(30000 / bio.bpm))) : 450;
     const id = setInterval(() => setAnimFrame((f) => (f + 1) % 2), periodMs);
     return () => clearInterval(id);
@@ -218,20 +239,49 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
         landmarks: landmarksRef.current,
       });
       const fused = fuseBio(rppgResultRef.current, imuBioRef.current, extracted);
+      const sig = extractHandSignature(landmarksRef.current, extracted);
+      handSigRef.current = sig;
       setFeatures(extracted);
       setBio(fused);
       setSensitivity(sens);
 
       if (mode === 'self') {
-        setSelfResult(createCharacterFromHand(extracted, fused));
+        const created = createCharacterFromHand(extracted, fused);
+        setSelfResult({ ...created, handSignature: sig });
         setRivalResult(null);
       } else {
         setRivalResult(createRivalFromHand(extracted, fused));
         setSelfResult(null);
       }
-      return extracted;
+      return { extracted, fused, sig };
     },
     [mode]
+  );
+
+  const routeAfterAnalysis = useCallback(
+    async (extracted: HandFeatures, sig: HandSignature) => {
+      if (scanIntent === 'rescan' && existingPlayer) {
+        playSfx('birth');
+        setStage('RESCAN_DONE');
+        return;
+      }
+      if (mode === 'self') {
+        try {
+          const matches = await findMatchingMatesInDb(sig, extracted.palmSigil);
+          if (matches.length > 0) {
+            setHandMatches(matches);
+            setMatchIdx(0);
+            playSfx('confirm');
+            setStage('HAND_MATCH');
+            return;
+          }
+        } catch {
+          // Non-fatal: fall through to new character flow
+        }
+      }
+      setStage('CHECK_MAP');
+    },
+    [existingPlayer, mode, scanIntent]
   );
 
   const processUri = useCallback(
@@ -245,6 +295,7 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
       setErrorMsg('');
       setNameInput('');
       setNamePromptErr(false);
+      setHandMatches([]);
       try {
         const buf = await decodeHandImageUri(uri, {
           sourceWidth: width,
@@ -252,15 +303,15 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
           mirrorHorizontal,
         });
         decodedBufferRef.current = buf;
-        applyAnalysis(buf, 0);
+        const { extracted, sig } = applyAnalysis(buf, 0);
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-        setStage('CHECK_MAP');
+        await routeAfterAnalysis(extracted, sig);
       } catch {
         setErrorMsg('SCAN ERR');
         setStage('ERROR');
       }
     },
-    [applyAnalysis]
+    [applyAnalysis, routeAfterAnalysis]
   );
 
   const handleOpticalReady = useCallback(() => {
@@ -299,20 +350,21 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
       setErrorMsg('');
       setNameInput('');
       setNamePromptErr(false);
+      setHandMatches([]);
       try {
         rppgResultRef.current = analyzeRppgSamples(samples);
         landmarksRef.current = landmarks;
         const buf = decodeHandBase64Jpeg(jpegBase64);
         decodedBufferRef.current = buf;
-        applyAnalysis(buf, 0);
+        const { extracted, sig } = applyAnalysis(buf, 0);
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-        setStage('CHECK_MAP');
+        void routeAfterAnalysis(extracted, sig);
       } catch {
         setErrorMsg('SCAN ERR');
         setStage('ERROR');
       }
     },
-    [applyAnalysis, stopImuRecording]
+    [applyAnalysis, routeAfterAnalysis, stopImuRecording]
   );
 
   const handleStartMeasure = useCallback(() => {
@@ -326,7 +378,7 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
 
     if (useOpticalSensor && rppgRef.current) {
       startImuRecording(false);
-      rppgRef.current.startScan(4800);
+      rppgRef.current.startScan(6400);
     } else {
       landmarksRef.current = null;
       startImuRecording(true);
@@ -448,11 +500,14 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
     stopImuRecording();
     decodedBufferRef.current = null;
     landmarksRef.current = null;
+    handSigRef.current = null;
     rppgResultRef.current = null;
     setFeatures(null);
     setBio(null);
     setSelfResult(null);
     setRivalResult(null);
+    setHandMatches([]);
+    setMatchIdx(0);
     setNameInput('');
     setNamePromptErr(false);
     setSensitivity(0);
@@ -460,15 +515,73 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
     setStage('CAMERA');
   }, [stopImuRecording]);
 
+  const handleLoginMatched = useCallback(() => {
+    const picked = handMatches[matchIdx];
+    if (!picked) {
+      setStage('CHECK_MAP');
+      return;
+    }
+    const updatedSig = handSigRef.current
+      ? blendHandSignature(picked.character.handSignature, handSigRef.current)
+      : picked.character.handSignature;
+    const updatedChar: PalmateCharacter = {
+      ...picked.character,
+      bio: bio ?? picked.character.bio,
+      handSignature: updatedSig,
+      mood: 3,
+    };
+    playSfx('birth');
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    onCompleteSelf(updatedChar);
+  }, [bio, handMatches, matchIdx, onCompleteSelf]);
+
+  const handleSkipMatchToNew = useCallback(() => {
+    playSfx('btn');
+    setStage('CHECK_MAP');
+  }, []);
+
+  const handleCommitRescan = useCallback(() => {
+    if (bio && onRescanBio) {
+      playSfx('confirm');
+      onRescanBio(bio, handSigRef.current ?? undefined);
+    } else {
+      onCancel();
+    }
+  }, [bio, onCancel, onRescanBio]);
+
+  const startWithIntent = useCallback((intent: ScanIntent) => {
+    playSfx('confirm');
+    setScanIntent(intent);
+    setStage('CAMERA');
+  }, []);
+
   useEffect(() => {
-    if (stage === 'CAMERA') {
+    if (stage === 'CHOOSE_MODE') {
+      onControlsChange({
+        leftLabel: 'NEXT',
+        centerLabel: 'OK',
+        rightLabel: canCancel ? 'BACK' : '',
+        onLeft: () => setChoiceIdx((i) => (i + 1) % 2),
+        onCenter: () => startWithIntent(choiceIdx === 0 ? 'rescan' : 'new'),
+        onRight: canCancel ? onCancel : undefined,
+      });
+    } else if (stage === 'RESCAN_DONE') {
+      onControlsChange({
+        leftLabel: 'RETRY',
+        centerLabel: 'OK',
+        rightLabel: canCancel ? 'BACK' : '',
+        onLeft: handleRetry,
+        onCenter: handleCommitRescan,
+        onRight: canCancel ? onCancel : undefined,
+      });
+    } else if (stage === 'CAMERA') {
       onControlsChange({
         leftLabel: 'PHOTO',
         centerLabel: 'SCAN',
         rightLabel: canCancel ? 'BACK' : '',
         onLeft: handlePickPhoto,
         onCenter: permission?.granted ? handleStartMeasure : requestPermission,
-        onRight: canCancel ? onCancel : undefined,
+        onRight: canRescan ? () => setStage('CHOOSE_MODE') : canCancel ? onCancel : undefined,
         centerDisabled: permission?.granted ? !sensorReady : false,
       });
     } else if (stage === 'MEASURING') {
@@ -483,6 +596,18 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
         leftLabel: '',
         centerLabel: '...',
         rightLabel: '',
+      });
+    } else if (stage === 'HAND_MATCH') {
+      const hasMulti = handMatches.length > 1;
+      onControlsChange({
+        leftLabel: hasMulti ? 'NEXT' : '',
+        centerLabel: 'LOGIN',
+        rightLabel: 'NEW',
+        onLeft: hasMulti
+          ? () => setMatchIdx((i) => (i + 1) % handMatches.length)
+          : undefined,
+        onCenter: handleLoginMatched,
+        onRight: handleSkipMatchToNew,
       });
     } else if (stage === 'CHECK_MAP') {
       onControlsChange({
@@ -514,13 +639,19 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
     }
   }, [
     canCancel,
+    canRescan,
+    choiceIdx,
     handleAcceptMap,
     handleCancelMeasure,
+    handleCommitRescan,
     handleConfirm,
     handleCycleSensitivity,
+    handleLoginMatched,
     handlePickPhoto,
     handleRetry,
+    handleSkipMatchToNew,
     handleStartMeasure,
+    handMatches.length,
     mode,
     onCancel,
     onControlsChange,
@@ -528,6 +659,7 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
     requestPermission,
     sensorReady,
     stage,
+    startWithIntent,
   ]);
 
   const activeEntity = mode === 'self' ? selfResult : rivalResult;
@@ -542,6 +674,81 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
     );
   }, [features?.palmPreview, scanRow]);
 
+  if (stage === 'CHOOSE_MODE' && existingPlayer) {
+    const sprite = buildCharacterSprite(
+      existingPlayer.genes,
+      animFrame === 0 ? 'idle1' : 'idle2',
+      existingPlayer.palmSigil
+    );
+    return (
+      <View style={styles.fullRoot}>
+        <LcdHeader left="SCAN" right={existingPlayer.name} />
+
+        <View style={styles.choiceBody}>
+          <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.card} gap={0.45} />
+
+          <View style={styles.choiceList}>
+            <Pressable
+              style={[styles.choiceBtn, choiceIdx === 0 && styles.choiceBtnActive]}
+              onPress={() => {
+                setChoiceIdx(0);
+                startWithIntent('rescan');
+              }}
+            >
+              <Text style={[styles.choiceTitle, choiceIdx === 0 && styles.choiceInv]}>
+                {choiceIdx === 0 ? '▶ ' : '  '}RESCAN
+              </Text>
+              <Text style={[styles.choiceSub, choiceIdx === 0 && styles.choiceInvSub]}>
+                ♥ BPM / BIO
+              </Text>
+            </Pressable>
+
+            <Pressable
+              style={[styles.choiceBtn, choiceIdx === 1 && styles.choiceBtnActive]}
+              onPress={() => {
+                setChoiceIdx(1);
+                startWithIntent('new');
+              }}
+            >
+              <Text style={[styles.choiceTitle, choiceIdx === 1 && styles.choiceInv]}>
+                {choiceIdx === 1 ? '▶ ' : '  '}HAND LOGIN / NEW
+              </Text>
+              <Text style={[styles.choiceSub, choiceIdx === 1 && styles.choiceInvSub]}>
+                ⇄ / +
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
+  if (stage === 'RESCAN_DONE' && existingPlayer && bio) {
+    const sprite = buildCharacterSprite(
+      existingPlayer.genes,
+      animFrame === 0 ? 'happy' : 'idle1',
+      existingPlayer.palmSigil
+    );
+    return (
+      <View style={styles.fullRoot}>
+        <LcdHeader left="SYNC OK" right={existingPlayer.name} />
+
+        <View style={styles.choiceBody}>
+          <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.battle} gap={0.5} />
+
+          <View style={styles.syncCard}>
+            <Text style={styles.syncMain}>
+              ♥ {existingPlayer.bio.bpm} → {bio.bpm}
+            </Text>
+            <Text style={styles.syncSub}>
+              VIT {bio.vitality}  STB {Math.round(bio.steadiness * 100)}%
+            </Text>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
   if (stage === 'SCANNING' || stage === 'MORPH') {
     return (
       <View style={styles.fullRoot}>
@@ -554,6 +761,52 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
             <LcdMatrix grid={animatedMapGrid} pixelSize={5.4} gap={0.5} showGhostGrid />
           </LcdBox>
         </View>
+      </View>
+    );
+  }
+
+  if (stage === 'HAND_MATCH' && handMatches.length > 0) {
+    const picked = handMatches[matchIdx] ?? handMatches[0];
+    const mate = picked.character;
+    const sprite = buildCharacterSprite(
+      mate.genes,
+      animFrame === 0 ? 'happy' : 'idle1',
+      mate.palmSigil
+    );
+    return (
+      <View style={styles.fullRoot}>
+        <LcdHeader
+          left="HAND MATCH"
+          right={`${picked.matchPct}%`}
+        />
+
+        <View style={styles.choiceBody}>
+          <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.battle} gap={0.5} />
+
+          <View style={styles.syncCard}>
+            <Text style={styles.syncMain}>{mate.name}</Text>
+            <Text style={styles.syncSub}>
+              LV.{mate.level}  ☆{mate.wins}  {mate.code}
+            </Text>
+          </View>
+
+          <View style={styles.matchBtnRow}>
+            <LcdActionButton
+              label="▶ LOGIN"
+              inverted
+              onPress={handleLoginMatched}
+              style={styles.matchLoginBtn}
+            />
+            <LcdActionButton
+              label="+ NEW"
+              onPress={handleSkipMatchToNew}
+            />
+          </View>
+        </View>
+
+        {handMatches.length > 1 ? (
+          <LcdFooter>{`${matchIdx + 1}/${handMatches.length}  ◀ NEXT`}</LcdFooter>
+        ) : null}
       </View>
     );
   }
@@ -764,6 +1017,81 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'space-between',
     backgroundColor: LCD.screenBg,
+  },
+  choiceBody: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    paddingHorizontal: LCD_SPACE.lg,
+    paddingVertical: LCD_SPACE.md,
+  },
+  choiceList: {
+    width: '100%',
+    gap: LCD_SPACE.sm,
+  },
+  choiceBtn: {
+    borderWidth: LCD_BORDER,
+    borderColor: LCD.screenInk,
+    paddingHorizontal: LCD_SPACE.md,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  choiceBtnActive: {
+    backgroundColor: LCD.screenInk,
+  },
+  choiceTitle: {
+    fontFamily: MONO_FONT,
+    fontSize: LCD_TYPE.md,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+    color: LCD.screenInk,
+  },
+  choiceSub: {
+    fontFamily: MONO_FONT,
+    fontSize: LCD_TYPE.xs,
+    fontWeight: '700',
+    color: LCD.screenMid,
+  },
+  choiceInv: {
+    color: LCD.screenBg,
+  },
+  choiceInvSub: {
+    color: LCD.screenGhost,
+  },
+  syncCard: {
+    borderWidth: LCD_BORDER,
+    borderColor: LCD.screenInk,
+    paddingHorizontal: LCD_SPACE.lg,
+    paddingVertical: LCD_SPACE.sm,
+    alignItems: 'center',
+    gap: 4,
+    width: '100%',
+  },
+  matchBtnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: LCD_SPACE.sm,
+    width: '100%',
+  },
+  matchLoginBtn: {
+    flex: 1,
+  },
+  syncMain: {
+    fontFamily: MONO_FONT,
+    fontSize: LCD_TYPE.lg,
+    fontWeight: '700',
+    letterSpacing: 1.5,
+    color: LCD.screenInk,
+  },
+  syncSub: {
+    fontFamily: MONO_FONT,
+    fontSize: LCD_TYPE.xs,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: LCD.screenMid,
   },
   cameraRoot: {
     flex: 1,

@@ -15,7 +15,7 @@ import {
   STRUGGLE_MOVE,
   TYPE_MARK,
 } from '../engine/moves';
-import { buildCharacterSprite } from '../engine/spriteRenderer';
+import { buildCharacterSprite, LCD_ICONS } from '../engine/spriteRenderer';
 import { playSfx, type SfxName } from '../engine/soundEngine';
 import {
   advanceOnlineTurn,
@@ -61,6 +61,15 @@ interface StatStages {
   spd: number;
 }
 
+interface BattleStepFx {
+  attacker?: 'PLAYER' | 'RIVAL';
+  target?: 'PLAYER' | 'RIVAL';
+  popup?: string;
+  shake?: 'light' | 'heavy';
+  blinkTarget?: boolean;
+  icon?: 'burst' | 'heart' | 'star';
+}
+
 interface BattleStep {
   line1: string;
   line2: string;
@@ -72,6 +81,7 @@ interface BattleStep {
   ePose: SpritePose;
   haptic?: 'light' | 'medium' | 'heavy' | 'warn';
   sfx?: SfxName;
+  fx?: BattleStepFx;
   ko?: 'PLAYER' | 'RIVAL';
 }
 
@@ -208,6 +218,11 @@ function appendActionSteps(
       ePose: isPlayer ? 'idle2' : 'attack',
       haptic: 'light',
       sfx: 'miss',
+      fx: {
+        attacker: ctx.side,
+        target: isPlayer ? 'RIVAL' : 'PLAYER',
+        popup: 'MISS',
+      },
     });
     return;
   }
@@ -269,6 +284,14 @@ function appendActionSteps(
       ePose: isPlayer ? 'hit' : 'attack',
       haptic: isPlayer ? (anyCrit || eff.label === 'SUPER' ? 'heavy' : 'medium') : 'warn',
       sfx: anyCrit || eff.label === 'SUPER' ? 'super' : 'hit',
+      fx: {
+        attacker: ctx.side,
+        target: isPlayer ? 'RIVAL' : 'PLAYER',
+        popup: anyCrit ? `★-${dmg}` : eff.label === 'SUPER' ? `▲-${dmg}` : `-${dmg}`,
+        shake: anyCrit || eff.label === 'SUPER' ? 'heavy' : 'light',
+        blinkTarget: true,
+        icon: anyCrit ? 'star' : 'burst',
+      },
     });
 
     // HP Drain recovery
@@ -292,6 +315,11 @@ function appendActionSteps(
           ePose: isPlayer ? 'idle1' : 'happy',
           haptic: 'light',
           sfx: 'heal',
+          fx: {
+            target: ctx.side,
+            popup: `+♥${actual}`,
+            icon: 'heart',
+          },
         });
       }
     }
@@ -315,6 +343,12 @@ function appendActionSteps(
         ePose: isPlayer ? 'idle1' : 'hit',
         haptic: 'light',
         sfx: 'hit',
+        fx: {
+          target: ctx.side,
+          popup: `-${recoil}`,
+          shake: 'light',
+          blinkTarget: true,
+        },
       });
     }
 
@@ -356,6 +390,11 @@ function appendActionSteps(
       ePose: isPlayer ? 'idle1' : 'happy',
       haptic: 'light',
       sfx: 'heal',
+      fx: {
+        target: ctx.side,
+        popup: actual > 0 ? `+♥${actual}` : 'MAX',
+        icon: 'heart',
+      },
     });
 
     if (ctx.move.statEffect) {
@@ -414,6 +453,14 @@ function applyStatEffectStep(
     ePose: !affectPlayer ? (effect.delta > 0 ? 'happy' : 'hit') : 'idle1',
     haptic: 'light',
     sfx: effect.delta > 0 ? 'buff' : 'debuff',
+    fx: {
+      target: affectPlayer ? 'PLAYER' : 'RIVAL',
+      popup:
+        after === before
+          ? 'LIMIT'
+          : `${sName}${effect.delta >= 2 ? '↑↑' : effect.delta === 1 ? '↑' : effect.delta <= -2 ? '↓↓' : '↓'}`,
+      icon: effect.delta > 0 ? 'star' : undefined,
+    },
   });
 }
 
@@ -446,10 +493,22 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
 
   const [pHp, setPHp] = useState(pStats.hp);
   const [eHp, setEHp] = useState(eStats.hp);
+  const [shownPHp, setShownPHp] = useState(pStats.hp);
+  const [shownEHp, setShownEHp] = useState(eStats.hp);
   const [pStages, setPStages] = useState<StatStages>(ZERO_STAGES);
   const [eStages, setEStages] = useState<StatStages>(ZERO_STAGES);
   const [pPps, setPPps] = useState<number[]>(() => playerMoves.map((m) => m.pp));
   const [ePps, setEPps] = useState<number[]>(() => rivalMoves.map((m) => m.pp));
+
+  // Battle animation juice states (lunge, hit blink, screen shake, floating popups)
+  const [stageShake, setStageShake] = useState({ x: 0, y: 0 });
+  const [pLunge, setPLunge] = useState({ x: 0, y: 0 });
+  const [eLunge, setELunge] = useState({ x: 0, y: 0 });
+  const [pBlinkHide, setPBlinkHide] = useState(false);
+  const [eBlinkHide, setEBlinkHide] = useState(false);
+  const [pPopup, setPPopup] = useState<{ text: string; icon?: 'burst' | 'heart' | 'star' } | null>(null);
+  const [ePopup, setEPopup] = useState<{ text: string; icon?: 'burst' | 'heart' | 'star' } | null>(null);
+  const fxTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
 
   const [phase, setPhase] = useState<BattlePhase>('CHOOSE');
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -482,6 +541,18 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
   const onlineTurnRef = useRef(1);
   const resolvedTurnRef = useRef(0);
 
+  const clearFxTimers = useCallback(() => {
+    for (const t of fxTimersRef.current) clearTimeout(t);
+    fxTimersRef.current = [];
+    setStageShake({ x: 0, y: 0 });
+    setPLunge({ x: 0, y: 0 });
+    setELunge({ x: 0, y: 0 });
+    setPBlinkHide(false);
+    setEBlinkHide(false);
+    setPPopup(null);
+    setEPopup(null);
+  }, []);
+
   const clearStepTimer = useCallback(() => {
     if (stepTimerRef.current) {
       clearTimeout(stepTimerRef.current);
@@ -489,7 +560,81 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
     }
   }, []);
 
-  useEffect(() => clearStepTimer, [clearStepTimer]);
+  useEffect(() => {
+    return () => {
+      clearStepTimer();
+      clearFxTimers();
+    };
+  }, [clearFxTimers, clearStepTimer]);
+
+  // Smooth GB-style HP bar drain / refill animation
+  useEffect(() => {
+    if (shownPHp === pHp && shownEHp === eHp) return;
+    const id = setInterval(() => {
+      setShownPHp((cur) => (cur === pHp ? cur : cur > pHp ? cur - 1 : cur + 1));
+      setShownEHp((cur) => (cur === eHp ? cur : cur > eHp ? cur - 1 : cur + 1));
+    }, 22);
+    return () => clearInterval(id);
+  }, [eHp, pHp, shownEHp, shownPHp]);
+
+  const triggerStepFx = useCallback(
+    (fx?: BattleStepFx) => {
+      clearFxTimers();
+      if (!fx) return;
+
+      const schedule = (fn: () => void, ms: number) => {
+        const id = setTimeout(fn, ms);
+        fxTimersRef.current.push(id);
+      };
+
+      // Attacker forward lunge
+      if (fx.attacker === 'PLAYER') {
+        setPLunge({ x: 14, y: -4 });
+        schedule(() => setPLunge({ x: 0, y: 0 }), 210);
+      } else if (fx.attacker === 'RIVAL') {
+        setELunge({ x: -14, y: 4 });
+        schedule(() => setELunge({ x: 0, y: 0 }), 210);
+      }
+
+      // Stage impact shake
+      if (fx.shake) {
+        const seq =
+          fx.shake === 'heavy'
+            ? [
+                { x: -8, y: 3 },
+                { x: 8, y: -3 },
+                { x: -6, y: 2 },
+                { x: 6, y: -2 },
+                { x: -3, y: 1 },
+                { x: 0, y: 0 },
+              ]
+            : [
+                { x: -4, y: 1 },
+                { x: 4, y: -1 },
+                { x: -2, y: 0 },
+                { x: 0, y: 0 },
+              ];
+        seq.forEach((pt, idx) => schedule(() => setStageShake(pt), idx * 45));
+      }
+
+      // Classic Game Boy 3-flash hit blink on defender
+      if (fx.blinkTarget && fx.target) {
+        const setBlink = fx.target === 'PLAYER' ? setPBlinkHide : setEBlinkHide;
+        [0, 120, 240].forEach((t) => {
+          schedule(() => setBlink(true), t);
+          schedule(() => setBlink(false), t + 65);
+        });
+      }
+
+      // Floating damage / heal / buff popup badge
+      if (fx.popup && fx.target) {
+        const setPop = fx.target === 'PLAYER' ? setPPopup : setEPopup;
+        setPop({ text: fx.popup, icon: fx.icon });
+        schedule(() => setPop(null), 680);
+      }
+    },
+    [clearFxTimers]
+  );
 
   // Idle sprite breathing during CHOOSE & WAIT_FOE
   useEffect(() => {
@@ -534,6 +679,7 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
       setPPose(step.pPose);
       setEPose(step.ePose);
       setDialogue({ line1: step.line1, line2: step.line2 });
+      triggerStepFx(step.fx);
 
       if (step.sfx) {
         playSfx(step.sfx);
@@ -568,7 +714,7 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
         applyStepAndScheduleNext(index + 1);
       }, STEP_MS);
     },
-    [clearStepTimer, onFinish, onlineSession]
+    [clearStepTimer, onFinish, onlineSession, triggerStepFx]
   );
 
   const advanceStepNow = useCallback(() => {
@@ -849,9 +995,12 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
 
   const restartBattle = useCallback(() => {
     clearStepTimer();
+    clearFxTimers();
     reportedRef.current = false;
     setPHp(pStats.hp);
     setEHp(eStats.hp);
+    setShownPHp(pStats.hp);
+    setShownEHp(eStats.hp);
     setPStages(ZERO_STAGES);
     setEStages(ZERO_STAGES);
     setPPps(playerMoves.map((m) => m.pp));
@@ -865,7 +1014,7 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
       line2: 'REMATCH!',
     });
     setPhase('CHOOSE');
-  }, [clearStepTimer, eStats.hp, pStats.hp, playerMoves, rival.name, rivalMoves]);
+  }, [clearFxTimers, clearStepTimer, eStats.hp, pStats.hp, playerMoves, rival.name, rivalMoves]);
 
   // Auto-advance cursor away from 0-PP move when entering CHOOSE
   useEffect(() => {
@@ -955,8 +1104,13 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
 
   return (
     <View style={styles.root}>
-      {/* Upper Battle Stage: GB Pokémon diagonal layout */}
-      <View style={styles.stage}>
+      {/* Upper Battle Stage: GB Pokémon diagonal layout with shake/lunge/blink FX */}
+      <View
+        style={[
+          styles.stage,
+          { transform: [{ translateX: stageShake.x }, { translateY: stageShake.y }] },
+        ]}
+      >
         {/* Opponent Row: HUD Left, Sprite Right */}
         <View style={styles.enemyRow}>
           <View style={styles.enemyHud}>
@@ -971,7 +1125,7 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
             <View style={styles.hpBarRow}>
               <Text style={styles.hpTag}>HP</Text>
               <View style={styles.hpBarWrap}>
-                <LcdBar value={eHp} max={eStats.hp} segments={10} height={7} />
+                <LcdBar value={shownEHp} max={eStats.hp} segments={10} height={7} />
               </View>
             </View>
             <View style={styles.hudSubRow}>
@@ -979,13 +1133,34 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
                 {eStageStr || (onlineSession ? '● LIVE' : '')}
               </Text>
               <Text style={styles.hpNums}>
-                {eHp}/{eStats.hp}
+                {shownEHp}/{eStats.hp}
               </Text>
             </View>
           </View>
 
           <View style={styles.spriteSpot}>
-            <LcdMatrix grid={eSprite} pixelSize={SPRITE_PX.card} gap={0.4} flipX />
+            {ePopup ? (
+              <View style={styles.popupBadge}>
+                {ePopup.icon ? (
+                  <LcdMatrix
+                    grid={LCD_ICONS[ePopup.icon]}
+                    pixelSize={1.5}
+                    gap={0}
+                    inkColor={LCD.screenBg}
+                    midColor={LCD.screenBg}
+                  />
+                ) : null}
+                <Text style={styles.popupText}>{ePopup.text}</Text>
+              </View>
+            ) : null}
+            <View
+              style={{
+                opacity: eBlinkHide ? 0.12 : 1,
+                transform: [{ translateX: eLunge.x }, { translateY: eLunge.y }],
+              }}
+            >
+              <LcdMatrix grid={eSprite} pixelSize={SPRITE_PX.card} gap={0.4} flipX />
+            </View>
             <View style={styles.groundLine} />
           </View>
         </View>
@@ -993,7 +1168,28 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
         {/* Player Row: Sprite Left, HUD Right */}
         <View style={styles.playerRow}>
           <View style={styles.spriteSpot}>
-            <LcdMatrix grid={pSprite} pixelSize={SPRITE_PX.card} gap={0.4} />
+            {pPopup ? (
+              <View style={styles.popupBadge}>
+                {pPopup.icon ? (
+                  <LcdMatrix
+                    grid={LCD_ICONS[pPopup.icon]}
+                    pixelSize={1.5}
+                    gap={0}
+                    inkColor={LCD.screenBg}
+                    midColor={LCD.screenBg}
+                  />
+                ) : null}
+                <Text style={styles.popupText}>{pPopup.text}</Text>
+              </View>
+            ) : null}
+            <View
+              style={{
+                opacity: pBlinkHide ? 0.12 : 1,
+                transform: [{ translateX: pLunge.x }, { translateY: pLunge.y }],
+              }}
+            >
+              <LcdMatrix grid={pSprite} pixelSize={SPRITE_PX.card} gap={0.4} />
+            </View>
             <View style={styles.groundLine} />
           </View>
 
@@ -1009,13 +1205,13 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
             <View style={styles.hpBarRow}>
               <Text style={styles.hpTag}>HP</Text>
               <View style={styles.hpBarWrap}>
-                <LcdBar value={pHp} max={pStats.hp} segments={10} height={7} />
+                <LcdBar value={shownPHp} max={pStats.hp} segments={10} height={7} />
               </View>
             </View>
             <View style={styles.hudSubRow}>
               <Text style={styles.stageText}>{pStageStr}</Text>
               <Text style={styles.hpNums}>
-                {pHp}/{pStats.hp}
+                {shownPHp}/{pStats.hp}
               </Text>
             </View>
           </View>
@@ -1219,6 +1415,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'flex-end',
     paddingHorizontal: 2,
+    position: 'relative',
+  },
+  popupBadge: {
+    position: 'absolute',
+    top: -12,
+    zIndex: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: LCD.screenInk,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+  },
+  popupText: {
+    fontFamily: MONO_FONT,
+    fontSize: LCD_TYPE.xs,
+    fontWeight: '700',
+    color: LCD.screenBg,
   },
   groundLine: {
     width: 88,
