@@ -247,6 +247,8 @@ export type AppScreen =
   | 'HOME'
   | 'SCAN_SELF'
   | 'SCAN_RIVAL'
+  | 'SCAN_FRIEND'
+  | 'FRIEND_ZOO'
   | 'VS_MENU'
   | 'BATTLE'
   | 'MINIGAME_MENU'

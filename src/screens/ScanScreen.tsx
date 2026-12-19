@@ -61,12 +61,15 @@ import type {
 } from '../types/palmate';
 
 interface ScanScreenProps {
-  mode: 'self' | 'rival';
+  mode: 'self' | 'rival' | 'friend';
   canCancel: boolean;
   existingPlayer?: PalmateCharacter | null;
+  friendCount?: number;
   onCompleteSelf: (character: PalmateCharacter) => void;
   onRescanBio?: (bio: BioReadout, handSignature?: HandSignature) => void;
   onCompleteRival: (rival: RivalRecord) => void;
+  onCompleteFriend?: (friend: RivalRecord) => void;
+  onOpenFriendZoo?: () => void;
   onCancel: () => void;
   onControlsChange: (controls: DeckControls) => void;
 }
@@ -98,9 +101,12 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
   mode,
   canCancel,
   existingPlayer = null,
+  friendCount = 0,
   onCompleteSelf,
   onRescanBio,
   onCompleteRival,
+  onCompleteFriend,
+  onOpenFriendZoo,
   onCancel,
   onControlsChange,
 }) => {
@@ -489,10 +495,12 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
     Keyboard.dismiss();
     if (mode === 'self' && selfResult) {
       onCompleteSelf({ ...selfResult, name: trimmed });
+    } else if (mode === 'friend' && rivalResult && onCompleteFriend) {
+      onCompleteFriend({ ...rivalResult, name: trimmed });
     } else if (mode === 'rival' && rivalResult) {
       onCompleteRival({ ...rivalResult, name: trimmed });
     }
-  }, [mode, nameInput, onCompleteRival, onCompleteSelf, rivalResult, selfResult]);
+  }, [mode, nameInput, onCompleteFriend, onCompleteRival, onCompleteSelf, rivalResult, selfResult]);
 
   const handleRetry = useCallback(() => {
     Keyboard.dismiss();
@@ -557,12 +565,22 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
 
   useEffect(() => {
     if (stage === 'CHOOSE_MODE') {
+      const choiceCount = onOpenFriendZoo ? 3 : 2;
       onControlsChange({
         leftLabel: 'NEXT',
         centerLabel: 'OK',
         rightLabel: canCancel ? 'BACK' : '',
-        onLeft: () => setChoiceIdx((i) => (i + 1) % 2),
-        onCenter: () => startWithIntent(choiceIdx === 0 ? 'rescan' : 'new'),
+        onLeft: () => setChoiceIdx((i) => (i + 1) % choiceCount),
+        onCenter: () => {
+          if (choiceIdx === 0) {
+            startWithIntent('rescan');
+          } else if (onOpenFriendZoo && choiceIdx === 1) {
+            playSfx('confirm');
+            onOpenFriendZoo();
+          } else {
+            startWithIntent('new');
+          }
+        },
         onRight: canCancel ? onCancel : undefined,
       });
     } else if (stage === 'RESCAN_DONE') {
@@ -621,7 +639,7 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
     } else if (stage === 'REVEAL') {
       onControlsChange({
         leftLabel: 'RETRY',
-        centerLabel: mode === 'rival' ? 'FIGHT' : 'OK',
+        centerLabel: mode === 'rival' ? 'FIGHT' : mode === 'friend' ? 'ADD' : 'OK',
         rightLabel: canCancel ? 'BACK' : '',
         onLeft: handleRetry,
         onCenter: handleConfirm,
@@ -655,6 +673,7 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
     mode,
     onCancel,
     onControlsChange,
+    onOpenFriendZoo,
     permission?.granted,
     requestPermission,
     sensorReady,
@@ -703,17 +722,48 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
               </Text>
             </Pressable>
 
+            {onOpenFriendZoo ? (
+              <Pressable
+                style={[styles.choiceBtn, choiceIdx === 1 && styles.choiceBtnActive]}
+                onPress={() => {
+                  setChoiceIdx(1);
+                  playSfx('confirm');
+                  onOpenFriendZoo();
+                }}
+              >
+                <Text style={[styles.choiceTitle, choiceIdx === 1 && styles.choiceInv]}>
+                  {choiceIdx === 1 ? '▶ ' : '  '}FRIEND ZOO
+                </Text>
+                <Text style={[styles.choiceSub, choiceIdx === 1 && styles.choiceInvSub]}>
+                  ×{friendCount}
+                </Text>
+              </Pressable>
+            ) : null}
+
             <Pressable
-              style={[styles.choiceBtn, choiceIdx === 1 && styles.choiceBtnActive]}
+              style={[
+                styles.choiceBtn,
+                choiceIdx === (onOpenFriendZoo ? 2 : 1) && styles.choiceBtnActive,
+              ]}
               onPress={() => {
-                setChoiceIdx(1);
+                setChoiceIdx(onOpenFriendZoo ? 2 : 1);
                 startWithIntent('new');
               }}
             >
-              <Text style={[styles.choiceTitle, choiceIdx === 1 && styles.choiceInv]}>
-                {choiceIdx === 1 ? '▶ ' : '  '}HAND LOGIN / NEW
+              <Text
+                style={[
+                  styles.choiceTitle,
+                  choiceIdx === (onOpenFriendZoo ? 2 : 1) && styles.choiceInv,
+                ]}
+              >
+                {choiceIdx === (onOpenFriendZoo ? 2 : 1) ? '▶ ' : '  '}HAND LOGIN / NEW
               </Text>
-              <Text style={[styles.choiceSub, choiceIdx === 1 && styles.choiceInvSub]}>
+              <Text
+                style={[
+                  styles.choiceSub,
+                  choiceIdx === (onOpenFriendZoo ? 2 : 1) && styles.choiceInvSub,
+                ]}
+              >
                 ⇄ / +
               </Text>
             </Pressable>
@@ -855,7 +905,7 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
     return (
       <Pressable style={styles.fullRoot} onPress={Keyboard.dismiss}>
         <LcdHeader
-          left={mode === 'rival' ? 'RIVAL' : 'NAME'}
+          left={mode === 'rival' ? 'RIVAL' : mode === 'friend' ? 'FRIEND' : 'NAME'}
           right={activeEntity.archetype}
         />
 
@@ -944,7 +994,15 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
 
       <LcdHeader
         overlay
-        left={isMeasuring ? '♥ LOCK' : mode === 'rival' ? 'RIVAL' : 'SCAN'}
+        left={
+          isMeasuring
+            ? '♥ LOCK'
+            : mode === 'rival'
+              ? 'RIVAL'
+              : mode === 'friend'
+                ? 'FRIEND'
+                : 'SCAN'
+        }
         right={
           <View style={styles.camTopRight}>
             <Text style={styles.sensorBadge}>

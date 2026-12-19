@@ -8,6 +8,7 @@ import {
 } from './src/components/HandheldShell';
 import { LcdFooter, LcdHeader } from './src/components/LcdUI';
 import { BattleScreen } from './src/screens/BattleScreen';
+import { FriendZooScreen } from './src/screens/FriendZooScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { InfoScreen } from './src/screens/InfoScreen';
 import {
@@ -181,6 +182,8 @@ export default function App() {
   const goHome = useCallback(() => setScreen('HOME'), []);
   const goScanSelf = useCallback(() => setScreen('SCAN_SELF'), []);
   const goScanRival = useCallback(() => setScreen('SCAN_RIVAL'), []);
+  const goFriendZoo = useCallback(() => setScreen('FRIEND_ZOO'), []);
+  const goScanFriend = useCallback(() => setScreen('SCAN_FRIEND'), []);
   const goVsMenu = useCallback(() => {
     setActiveOnlineSession(null);
     setScreen('VS_MENU');
@@ -299,6 +302,14 @@ export default function App() {
       setActiveOnlineSession(null);
       setActiveRival(rival);
       setScreen('BATTLE');
+    },
+    [addOrPromoteRival]
+  );
+
+  const handleCompleteFriend = useCallback(
+    (friend: RivalRecord) => {
+      addOrPromoteRival(friend);
+      setScreen('FRIEND_ZOO');
     },
     [addOrPromoteRival]
   );
@@ -518,11 +529,13 @@ export default function App() {
   const statusTag =
     screen === 'BATTLE'
       ? 'VS'
-      : screen === 'SCAN_SELF' || screen === 'SCAN_RIVAL'
+      : screen === 'SCAN_SELF' || screen === 'SCAN_RIVAL' || screen === 'SCAN_FRIEND'
         ? 'SCAN'
-        : screen.startsWith('GAME_') || screen === 'MINIGAME_MENU'
-          ? 'PLAY'
-          : undefined;
+        : screen === 'FRIEND_ZOO'
+          ? 'ZOO'
+          : screen.startsWith('GAME_') || screen === 'MINIGAME_MENU'
+            ? 'PLAY'
+            : undefined;
 
   const renderLcdContent = () => {
     if (!loaded) {
@@ -552,10 +565,38 @@ export default function App() {
           mode="self"
           canCancel
           existingPlayer={state.player}
+          friendCount={state.rivals.length}
           onCompleteSelf={handleCompleteSelf}
           onRescanBio={handleRescanBio}
           onCompleteRival={handleCompleteRival}
+          onOpenFriendZoo={state.player ? goFriendZoo : undefined}
           onCancel={cancelSelfScan}
+          onControlsChange={handleControlsChange}
+        />
+      );
+    }
+
+    if (screen === 'SCAN_FRIEND') {
+      return (
+        <ScanScreen
+          mode="friend"
+          canCancel
+          onCompleteSelf={handleCompleteSelf}
+          onCompleteRival={handleCompleteRival}
+          onCompleteFriend={handleCompleteFriend}
+          onCancel={goFriendZoo}
+          onControlsChange={handleControlsChange}
+        />
+      );
+    }
+
+    if (screen === 'FRIEND_ZOO') {
+      return (
+        <FriendZooScreen
+          friends={state.rivals}
+          onScanFriend={goScanFriend}
+          onBattleFriend={handleStartBattle}
+          onBack={goHome}
           onControlsChange={handleControlsChange}
         />
       );
@@ -728,7 +769,12 @@ export default function App() {
     <SafeAreaProvider>
       <StatusBar style="dark" />
       <HandheldShell
-        ledActive={screen === 'BATTLE' || screen === 'SCAN_SELF' || screen === 'SCAN_RIVAL'}
+        ledActive={
+          screen === 'BATTLE' ||
+          screen === 'SCAN_SELF' ||
+          screen === 'SCAN_RIVAL' ||
+          screen === 'SCAN_FRIEND'
+        }
         statusTag={statusTag}
         controls={shellControls}
       >
