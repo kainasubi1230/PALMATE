@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { LcdMatrix } from '../components/LcdMatrix';
-import { LcdFooter, LcdHeader } from '../components/LcdUI';
+import { LcdFooter } from '../components/LcdUI';
 import type { DeckControls } from '../components/HandheldShell';
 import type { PixelGrid } from '../engine/spriteRenderer';
 import { LCD, LCD_SPACE, LCD_TYPE, MONO_FONT } from '../theme/lcd';
@@ -77,23 +77,20 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
   return (
     <Pressable style={styles.root} onPress={onStart}>
-      <LcdHeader left="PALMATE" right="VER 1.0" />
-
       <View style={styles.center}>
         <Text style={styles.logo}>PALMATE</Text>
         <View style={styles.palmBox}>
           <LcdMatrix
             grid={tick === 0 ? PALM_FRAME_A : PALM_FRAME_B}
-            pixelSize={7.5}
+            pixelSize={8}
             gap={1}
           />
         </View>
-        <Text style={styles.tagline}>PALM → MATE</Text>
       </View>
 
       <LcdFooter>
         <Text style={[styles.startText, tick === 1 && styles.startTextDim]}>
-          ▶ PRESS START
+          ▶ START
         </Text>
       </LcdFooter>
     </Pressable>

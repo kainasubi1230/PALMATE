@@ -858,9 +858,7 @@ export const BattleScreen: React.FC<BattleScreenProps> = ({
               </View>
             </View>
             <View style={styles.hudSubRow}>
-              <Text style={styles.stageText}>
-                {pStageStr || `BPM ${player.bio.bpm}`}
-              </Text>
+              <Text style={styles.stageText}>{pStageStr}</Text>
               <Text style={styles.hpNums}>
                 {pHp}/{pStats.hp}
               </Text>

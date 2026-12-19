@@ -80,17 +80,8 @@ export const PlayStartScreen: React.FC<PlayStartProps> = ({
       />
 
       <View style={styles.playLobby}>
-        <View style={styles.iconStrip}>
-          <LcdMatrix grid={LCD_ICONS.star} pixelSize={2.1} gap={0.25} />
-          <LcdMatrix grid={LCD_ICONS.burst} pixelSize={2.1} gap={0.25} />
-          <LcdMatrix grid={LCD_ICONS.heart} pixelSize={2.1} gap={0.25} />
-          <Text style={styles.iconSep}>?</Text>
-          <LcdMatrix grid={LCD_ICONS.shield} pixelSize={2.1} gap={0.25} />
-          <LcdMatrix grid={LCD_ICONS.sword} pixelSize={2.1} gap={0.25} />
-        </View>
-
         <View style={styles.lobbySprite}>
-          <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.battle} gap={0.5} />
+          <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.hero} gap={0.6} />
         </View>
 
         <LcdActionButton
@@ -100,10 +91,6 @@ export const PlayStartScreen: React.FC<PlayStartProps> = ({
           style={styles.startBtn}
         />
       </View>
-
-      <LcdFooter>
-        {`7 GAMES  •  PLAYS ${String(character.gamesPlayed).padStart(2, '0')}`}
-      </LcdFooter>
     </View>
   );
 };
@@ -296,7 +283,7 @@ export const DropCatchGame: React.FC<DropCatchProps> = ({
             </Text>
             <DropBanner move={droppedMove} />
           </Pressable>
-          <LcdFooter>{score >= 8 ? 'SPD +1 / MOOD UP' : 'MOOD UP'}</LcdFooter>
+          {score >= 8 ? <LcdFooter>SPD +1</LcdFooter> : null}
         </>
       ) : (
         <View style={styles.catchBoard}>
@@ -480,7 +467,7 @@ export const TimingSlashGame: React.FC<TimingGameProps> = ({
             </Text>
             <DropBanner move={droppedMove} />
           </Pressable>
-          <LcdFooter>{score >= 8 ? 'ATK +1 / MOOD UP' : 'MOOD UP'}</LcdFooter>
+          {score >= 8 ? <LcdFooter>ATK +1</LcdFooter> : null}
         </>
       ) : (
         <Pressable style={styles.timingBody} onPressIn={handleStop}>
@@ -657,7 +644,7 @@ export const PulseBeatGame: React.FC<PulseBeatProps> = ({
             </Text>
             <DropBanner move={droppedMove} />
           </Pressable>
-          <LcdFooter>{score >= 8 ? 'HP +1 / MOOD UP' : 'MOOD UP'}</LcdFooter>
+          {score >= 8 ? <LcdFooter>HP +1</LcdFooter> : null}
         </>
       ) : (
         <Pressable style={styles.timingBody} onPressIn={handleTapBeat}>
@@ -692,7 +679,6 @@ export const PulseBeatGame: React.FC<PulseBeatProps> = ({
               );
             })}
           </View>
-          <Text style={styles.beatHint}>♥ ◀ TAP!</Text>
         </Pressable>
       )}
     </View>

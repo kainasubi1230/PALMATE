@@ -223,7 +223,7 @@ export const DashJumpGame: React.FC<CommonGameProps> = ({
             </Text>
             <DropBanner move={droppedMove} />
           </Pressable>
-          <LcdFooter>{score >= 8 ? 'SPD +1 / ♥ UP' : '♥ UP'}</LcdFooter>
+          {score >= 8 ? <LcdFooter>SPD +1</LcdFooter> : null}
         </>
       ) : (
         <Pressable style={styles.runnerStage} onPressIn={triggerJump}>
@@ -258,8 +258,6 @@ export const DashJumpGame: React.FC<CommonGameProps> = ({
             ))}
             <View style={styles.runnerGround} />
           </View>
-
-          <Text style={styles.symbolHint}>▲ JUMP  ★ +2</Text>
         </Pressable>
       )}
     </View>
@@ -450,7 +448,7 @@ export const FlashMemoGame: React.FC<CommonGameProps> = ({
             </Text>
             <DropBanner move={droppedMove} />
           </Pressable>
-          <LcdFooter>{score >= 8 ? 'DEF +1 / ♥ UP' : '♥ UP'}</LcdFooter>
+          {score >= 8 ? <LcdFooter>DEF +1</LcdFooter> : null}
         </>
       ) : (
         <View style={styles.centerBody}>
@@ -588,7 +586,7 @@ export const RapidRushGame: React.FC<CommonGameProps> = ({
             </Text>
             <DropBanner move={droppedMove} />
           </Pressable>
-          <LcdFooter>{score >= 8 ? 'ATK +1 / ♥ UP' : '♥ UP'}</LcdFooter>
+          {score >= 8 ? <LcdFooter>ATK +1</LcdFooter> : null}
         </>
       ) : (
         <Pressable style={styles.centerBody} onPressIn={mash}>
@@ -603,7 +601,6 @@ export const RapidRushGame: React.FC<CommonGameProps> = ({
               height={12}
             />
           </View>
-          <Text style={styles.symbolHint}>◀ ● ▶  MASH!</Text>
         </Pressable>
       )}
     </View>
@@ -776,7 +773,7 @@ export const GuardClashGame: React.FC<CommonGameProps> = ({
             </Text>
             <DropBanner move={droppedMove} />
           </Pressable>
-          <LcdFooter>{score >= 8 ? 'DEF +1 / ♥ UP' : '♥ UP'}</LcdFooter>
+          {score >= 8 ? <LcdFooter>DEF +1</LcdFooter> : null}
         </>
       ) : (
         <View style={styles.centerBody}>

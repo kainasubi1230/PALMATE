@@ -177,18 +177,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </View>
         }
         right={
-          <View style={styles.statusRight}>
-            <View style={styles.heartsRow}>
-              {[1, 2, 3].map((pip) => (
-                <LcdMatrix
-                  key={pip}
-                  grid={character.mood >= pip ? LCD_ICONS.heart : LCD_ICONS.heartEmpty}
-                  pixelSize={2}
-                  gap={0}
-                />
-              ))}
-            </View>
-            <Text style={styles.winText}>W{character.wins}</Text>
+          <View style={styles.heartsRow}>
+            {[1, 2, 3].map((pip) => (
+              <LcdMatrix
+                key={pip}
+                grid={character.mood >= pip ? LCD_ICONS.heart : LCD_ICONS.heartEmpty}
+                pixelSize={2}
+                gap={0}
+              />
+            ))}
           </View>
         }
       />
@@ -212,14 +209,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           />
         </View>
 
-        <View style={styles.groundRow}>
-          {Array.from({ length: 22 }).map((_, i) => (
-            <View
-              key={i}
-              style={[styles.groundDot, i % 3 === 0 && styles.groundDotDark]}
-            />
-          ))}
-        </View>
+        <View style={styles.groundLine} />
       </Pressable>
 
       <View style={styles.dock}>
@@ -318,18 +308,11 @@ const styles = StyleSheet.create({
   spriteHolder: {
     paddingVertical: LCD_SPACE.sm,
   },
-  groundRow: {
-    flexDirection: 'row',
-    gap: 6,
-    marginTop: LCD_SPACE.md,
-  },
-  groundDot: {
-    width: 4,
+  groundLine: {
+    width: '72%',
     height: 2,
-    backgroundColor: LCD.screenGhost,
-  },
-  groundDotDark: {
     backgroundColor: LCD.screenMid,
+    marginTop: LCD_SPACE.md,
   },
   dock: {
     height: LCD_LAYOUT.dockH,

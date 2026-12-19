@@ -302,30 +302,18 @@ export const InfoScreen: React.FC<InfoScreenProps> = ({
             <LcdBar label="VIT" value={bio.vitality} max={99} showValue />
             <LcdBar label="STB" value={Math.round(bio.steadiness * 100)} max={100} showValue />
           </View>
-
-          <View style={styles.metaRuleRow}>
-            <Text style={styles.metaFoot}>TRM {bio.tremorHz.toFixed(1)}HZ</Text>
-            <Text style={styles.metaFoot}>{character.motionStyle}</Text>
-          </View>
         </View>
       ) : view === 'PALM' && character.palmPreview ? (
         <View style={styles.palmBody}>
           <LcdBox style={styles.palmFrame}>
             <LcdMatrix
               grid={character.palmPreview}
-              pixelSize={5.2}
+              pixelSize={5.4}
               gap={0.4}
               showGhostGrid
             />
           </LcdBox>
-          <View style={styles.palmMeta}>
-            <Text style={styles.palmTrait} numberOfLines={1}>
-              {character.traits.join(' / ')}
-            </Text>
-            <Text style={styles.metaFoot}>
-              {character.bodyStyle} / {character.motionStyle}
-            </Text>
-          </View>
+          <Text style={styles.codeInline}>{character.code}</Text>
         </View>
       ) : (
         <View style={styles.mateBody}>
@@ -355,15 +343,15 @@ export const InfoScreen: React.FC<InfoScreenProps> = ({
                   <Text style={styles.nameText} numberOfLines={1}>
                     {character.name}
                   </Text>
-                  <Text style={styles.editBadge}>NAME</Text>
+                  <Text style={styles.editGlyph}>✎</Text>
                 </Pressable>
               )}
 
               <Text style={styles.recordText} numberOfLines={1}>
-                W{character.wins} L{character.losses} ♥{bio.bpm} VIT{bio.vitality}
+                ☆{character.wins}  ♥{bio.bpm}
               </Text>
               <Text style={styles.codeInline} numberOfLines={1}>
-                CODE {character.code}
+                {character.code}
               </Text>
             </View>
           </View>
@@ -470,15 +458,11 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
     color: LCD.screenInk,
   },
-  editBadge: {
+  editGlyph: {
     fontFamily: MONO_FONT,
-    fontSize: 9,
+    fontSize: LCD_TYPE.xs,
     fontWeight: '700',
     color: LCD.screenMid,
-    borderWidth: 1,
-    borderColor: LCD.screenMid,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
   },
   nameInput: {
     fontFamily: MONO_FONT,

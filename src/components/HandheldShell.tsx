@@ -83,29 +83,26 @@ export const HandheldShell: React.FC<HandheldShellProps> = ({
             <Text style={styles.brandText}>PALMATE</Text>
           </View>
 
-          <View style={styles.topRight}>
-            {statusTag ? <Text style={styles.statusTag}>{statusTag}</Text> : null}
-            <Pressable
-              style={styles.soundToggle}
-              onPress={() => {
-                fireHaptic(false);
-                toggleSoundMuted();
-              }}
-              hitSlop={8}
-            >
-              <Text style={[styles.soundIcon, muted && styles.soundIconMuted]}>
-                {muted ? '✕♪' : '♪'}
-              </Text>
-              <View style={styles.speakerGrill}>
-                {[0, 1, 2, 3].map((i) => (
-                  <View
-                    key={i}
-                    style={[styles.speakerDot, !muted && styles.speakerDotOn]}
-                  />
-                ))}
-              </View>
-            </Pressable>
-          </View>
+          <Pressable
+            style={styles.soundToggle}
+            onPress={() => {
+              fireHaptic(false);
+              toggleSoundMuted();
+            }}
+            hitSlop={10}
+          >
+            <Text style={[styles.soundIcon, muted && styles.soundIconMuted]}>
+              {muted ? '✕' : '♪'}
+            </Text>
+            <View style={styles.speakerGrill}>
+              {[0, 1, 2, 3].map((i) => (
+                <View
+                  key={i}
+                  style={[styles.speakerDot, !muted && styles.speakerDotOn]}
+                />
+              ))}
+            </View>
+          </Pressable>
         </View>
 
         {/* Recessed LCD Bezel */}
@@ -235,27 +232,11 @@ const styles = StyleSheet.create({
     letterSpacing: 3,
     color: LCD.shellInk,
   },
-  topRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  statusTag: {
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 1.5,
-    color: LCD.shellMuted,
-  },
   soundToggle: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 6,
     paddingVertical: 2,
-    borderWidth: 1,
-    borderColor: LCD.shellShadow,
-    borderRadius: 4,
   },
   soundIcon: {
     fontFamily: MONO_FONT,

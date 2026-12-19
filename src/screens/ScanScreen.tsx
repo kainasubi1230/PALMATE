@@ -546,54 +546,39 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
     return (
       <View style={styles.fullRoot}>
         <LcdHeader
-          left={stage === 'MORPH' ? 'SYNC' : mode === 'rival' ? 'RIVAL' : 'SCAN'}
-          right={stage === 'MORPH' ? 'BIRTH' : 'MAP'}
+          left={stage === 'MORPH' ? 'BIRTH' : 'SCAN'}
+          right="..."
         />
         <View style={styles.centerContainer}>
           <LcdBox>
-            <LcdMatrix grid={animatedMapGrid} pixelSize={5} gap={0.5} showGhostGrid />
+            <LcdMatrix grid={animatedMapGrid} pixelSize={5.4} gap={0.5} showGhostGrid />
           </LcdBox>
         </View>
-        <LcdFooter>
-          {stage === 'MORPH' ? 'キャラを うみだしちゅう...' : 'てそうを よみとりちゅう...'}
-        </LcdFooter>
       </View>
     );
   }
 
   if (stage === 'CHECK_MAP' && features && bio) {
-    const ok = features.qualityHint === 'OK';
     return (
       <View style={styles.fullRoot}>
         <LcdHeader
-          left={features.landmarkLocked ? 'PALM 21PT' : 'PALM MAP'}
-          right={QUALITY_TEXT[features.qualityHint]}
+          left="PALM"
+          right={`♥${bio.bpm} ${QUALITY_TEXT[features.qualityHint]}`}
         />
 
         <View style={styles.checkBody}>
           <LcdBox>
             <LcdMatrix
               grid={features.palmPreview}
-              pixelSize={4.8}
+              pixelSize={5.2}
               gap={0.45}
               showGhostGrid
             />
           </LcdBox>
-
-          <View style={styles.bioStrip}>
-            <LcdChip label={`♥${bio.bpm} ${bio.opticalLock ? 'OPT' : 'EST'}`} />
-            <LcdChip label={`VIT ${bio.vitality}`} />
-            <LcdChip label={`STB ${Math.round(bio.steadiness * 100)}%`} />
-          </View>
-
-          {!ok ? (
-            <Text style={styles.warnText}>かんどを ちょうせい / とりなおし</Text>
-          ) : null}
         </View>
 
         <LcdFooter>
           <View style={styles.sensRow}>
-            <Text style={styles.sensLabel}>CUT</Text>
             {([-1, 0, 1] as Sensitivity[]).map((s) => (
               <LcdChip
                 key={s}
@@ -617,13 +602,13 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
     return (
       <Pressable style={styles.fullRoot} onPress={Keyboard.dismiss}>
         <LcdHeader
-          left={mode === 'rival' ? 'RIVAL NAME' : 'NAME'}
-          right={`♥${bio.bpm} ${activeEntity.archetype}`}
+          left={mode === 'rival' ? 'RIVAL' : 'NAME'}
+          right={activeEntity.archetype}
         />
 
         <View style={styles.revealBody}>
           <View style={styles.revealCenter}>
-            <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.battle} gap={0.5} />
+            <LcdMatrix grid={sprite} pixelSize={SPRITE_PX.hero} gap={0.6} />
             <TextInput
               ref={nameInputRef}
               style={[styles.nameBox, namePromptErr && styles.nameBoxErr]}
@@ -632,30 +617,15 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
                 setNameInput(t);
                 if (namePromptErr) setNamePromptErr(false);
               }}
-              placeholder={mode === 'rival' ? 'あいての なまえ' : 'なまえを つける'}
+              placeholder="NAME"
               placeholderTextColor={LCD.screenMid}
               maxLength={8}
               returnKeyType="done"
               onSubmitEditing={handleConfirm}
               selectionColor={LCD.screenInk}
             />
-            <Text style={styles.traitLine}>
-              {namePromptErr
-                ? 'なまえを いれてください'
-                : activeEntity.traits.join(' / ')}
-            </Text>
-          </View>
-
-          <View style={styles.statsRow}>
-            <StatChip label="HP" value={activeStats.hp} />
-            <StatChip label="ATK" value={activeStats.atk} />
-            <StatChip label="SPD" value={activeStats.spd} />
-            <StatChip label="DEF" value={activeStats.def} />
-            <StatChip label="VIT" value={bio.vitality} />
           </View>
         </View>
-
-        <LcdFooter>{`CODE ${activeEntity.code}`}</LcdFooter>
       </Pressable>
     );
   }
@@ -667,7 +637,6 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
         <View style={styles.centerContainer}>
           <Text style={styles.headerTag}>{errorMsg || 'ERR'}</Text>
         </View>
-        <LcdFooter>やりなおしてください</LcdFooter>
       </View>
     );
   }
@@ -689,9 +658,8 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
         <LcdHeader left="SCAN" right={mode === 'rival' ? 'RIVAL' : 'SELF'} />
         <View style={styles.centerContainer}>
           <LcdActionButton label="CAMERA ON" inverted onPress={requestPermission} />
-          <LcdActionButton label="PICK PHOTO" onPress={handlePickPhoto} />
+          <LcdActionButton label="PHOTO" onPress={handlePickPhoto} />
         </View>
-        <LcdFooter>カメラを きょかしてください</LcdFooter>
       </View>
     );
   }
@@ -723,25 +691,11 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
 
       <LcdHeader
         overlay
-        left={
-          isMeasuring
-            ? useOpticalSensor
-              ? 'rPPG LOCK'
-              : 'IMU LOCK'
-            : mode === 'rival'
-              ? 'RIVAL'
-              : 'PALM'
-        }
+        left={isMeasuring ? '♥ LOCK' : mode === 'rival' ? 'RIVAL' : 'SCAN'}
         right={
           <View style={styles.camTopRight}>
             <Text style={styles.sensorBadge}>
-              {useOpticalSensor
-                ? trackerReady
-                  ? handDetected
-                    ? '21PT●'
-                    : '21PT○'
-                  : 'OPT'
-                : 'CAM'}
+              {trackerReady && handDetected ? '●' : '○'}
             </Text>
             {!isMeasuring ? (
               <Pressable
@@ -791,7 +745,7 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
         <View style={styles.camScopeBar} pointerEvents="none">
           <PulseScope values={liveWave} width={216} height={28} rows={7} />
           <LcdBar
-            label="BPM"
+            label="♥"
             value={Math.round(measureProgress * 100)}
             max={100}
             segments={12}
@@ -799,22 +753,11 @@ export const ScanScreen: React.FC<ScanScreenProps> = ({
           />
         </View>
       ) : (
-        <LcdFooter overlay>
-          {trackerReady && handDetected
-            ? 'ロックちゅう'
-            : 'てのひらを わくに あわせる'}
-        </LcdFooter>
+        <View style={styles.camBottomSpacer} />
       )}
     </View>
   );
 };
-
-const StatChip: React.FC<{ label: string; value: number }> = ({ label, value }) => (
-  <View style={styles.statChip}>
-    <Text style={styles.statLabel}>{label}</Text>
-    <Text style={styles.statVal}>{value}</Text>
-  </View>
-);
 
 const styles = StyleSheet.create({
   fullRoot: {
@@ -826,6 +769,9 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'space-between',
     backgroundColor: LCD.screenBg,
+  },
+  camBottomSpacer: {
+    height: 16,
   },
   lcdTintOverlay: {
     position: 'absolute',

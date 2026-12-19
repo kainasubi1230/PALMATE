@@ -16,6 +16,7 @@ import {
 } from '../components/LcdUI';
 import type { DeckControls } from '../components/HandheldShell';
 import { createRivalFromCode } from '../engine/characterGenerator';
+import { TYPE_MARK } from '../engine/moves';
 import { buildCharacterSprite } from '../engine/spriteRenderer';
 import {
   LCD,
@@ -112,19 +113,19 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
 
   return (
     <View style={styles.root}>
-      <LcdHeader left="VS" right={player.code} />
+      <LcdHeader left="VS" right={`${rivals.length}`} />
 
       <View style={styles.body}>
         <LcdActionButton
-          label="SCAN RIVAL HAND"
+          label="+ SCAN HAND"
           inverted
           onPress={onScanRival}
         />
 
         <LcdSegmentedTabs
           items={[
-            { key: 'RIVALS', label: `RIVALS ${rivals.length}` },
-            { key: 'CODE', label: 'CODE VS' },
+            { key: 'RIVALS', label: 'LIST' },
+            { key: 'CODE', label: 'CODE' },
           ]}
           activeKey={tab}
           onSelect={setTab}
@@ -155,17 +156,12 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
                       inkColor={active ? LCD.screenBg : LCD.screenInk}
                       midColor={active ? LCD.screenBg : LCD.screenMid}
                     />
-                    <View>
-                      <Text style={[styles.rivalName, active && styles.textInv]}>
-                        {rv.name}
-                      </Text>
-                      <Text style={[styles.rivalSub, active && styles.textInvMuted]}>
-                        {rv.archetype} / {rv.code}
-                      </Text>
-                    </View>
+                    <Text style={[styles.rivalName, active && styles.textInv]}>
+                      {rv.name}
+                    </Text>
                   </View>
                   <Text style={[styles.rivalHp, active && styles.textInv]}>
-                    HP{rv.stats.hp}
+                    {TYPE_MARK[rv.archetype]} HP{rv.stats.hp}
                   </Text>
                 </Pressable>
               );
@@ -173,7 +169,6 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
           </ScrollView>
         ) : (
           <View style={styles.codePane}>
-            <Text style={styles.codePrompt}>RIVAL CODE</Text>
             <TextInput
               style={styles.codeInput}
               value={codeInput}
@@ -199,15 +194,13 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
                 <View>
                   <Text style={styles.rivalName}>{decodedPreview.name}</Text>
                   <Text style={styles.rivalSub}>
-                    {decodedPreview.archetype} HP{decodedPreview.stats.hp} ATK{decodedPreview.stats.atk}
+                    {TYPE_MARK[decodedPreview.archetype]} HP{decodedPreview.stats.hp} ATK{decodedPreview.stats.atk}
                   </Text>
                 </View>
               </LcdBox>
-            ) : (
-              <Text style={styles.codeHint}>
-                {codeErr ? '✕ INVALID CODE' : 'ENTER 9-CHAR CODE'}
-              </Text>
-            )}
+            ) : codeErr ? (
+              <Text style={styles.codeHint}>✕ INVALID</Text>
+            ) : null}
           </View>
         )}
       </View>
