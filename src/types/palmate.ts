@@ -176,6 +176,13 @@ export interface PalmateStats {
   def: number;
 }
 
+export interface MinigameReward {
+  move: MoveDef | null;
+  expGained: number;
+  leveledUp: boolean;
+  newLevel: number;
+}
+
 export interface PalmateCharacter {
   id: string;
   name: string;
@@ -191,6 +198,9 @@ export interface PalmateCharacter {
   palmSigil?: number[][];
   unlockedMoves: string[];
   equippedMoves: string[];
+  level: number;       // 1..10
+  exp: number;         // current EXP within level
+  statPoints: number;  // unspent points allocatable to ATK / SPD / DEF
   mood: number;        // 1..3
   wins: number;
   losses: number;
@@ -214,7 +224,7 @@ export interface RivalRecord {
   equippedMoves?: string[];
   palmPreview?: number[][];
   scannedAt: number;
-  source: 'scan' | 'code' | 'stray';
+  source: 'scan' | 'code' | 'stray' | 'db';
 }
 
 export type AppScreen =

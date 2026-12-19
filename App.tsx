@@ -26,7 +26,15 @@ import { ScanScreen } from './src/screens/ScanScreen';
 import { TitleScreen } from './src/screens/TitleScreen';
 import { VsMenuScreen } from './src/screens/VsMenuScreen';
 import { rollMinigameMoveDrop } from './src/engine/moves';
+import { applyExpGain, calcMinigameExp } from './src/engine/progression';
 import { initSoundEngine } from './src/engine/soundEngine';
+import {
+  fetchLatestPlayerMateFromDb,
+  generateShareCode,
+  syncPlayerMateToDb,
+  type DbSyncState,
+} from './src/services/mateRepository';
+import { isSupabaseConfigured } from './src/services/supabaseClient';
 import {
   loadPalmateState,
   savePalmateState,
@@ -36,9 +44,10 @@ import { LCD, MONO_FONT } from './src/theme/lcd';
 import type {
   AppScreen,
   MinigameId,
-  MoveDef,
+  MinigameReward,
   PalmateCharacter,
   RivalRecord,
+  StatKey,
 } from './src/types/palmate';
 
 const MAX_BONUS = 6;
@@ -69,7 +78,11 @@ export default function App() {
   stateRef.current = state;
   const [screen, setScreen] = useState<AppScreen>('TITLE');
   const [activeRival, setActiveRival] = useState<RivalRecord | null>(null);
+  const [dbSync, setDbSync] = useState<DbSyncState>(
+    isSupabaseConfigured() ? 'SYNCING' : 'OFFLINE'
+  );
   const lastGameRef = useRef<AppScreen | null>(null);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Store latest hardware button callbacks in a ref so updating handlers
   // never triggers a render loop when child screens call onControlsChange.
@@ -178,14 +191,53 @@ export default function App() {
     setScreen(state.player ? 'HOME' : 'TITLE');
   }, [state.player]);
 
-  // Initial load from AsyncStorage + configure retro audio engine
+  const queueDbSync = useCallback((player: PalmateCharacter | null) => {
+    if (!player || !isSupabaseConfigured()) return;
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    setDbSync('SYNCING');
+    syncTimerRef.current = setTimeout(() => {
+      syncPlayerMateToDb(player).then((res) => {
+        setDbSync(res.ok ? 'SYNCED' : 'ERROR');
+      });
+    }, 350);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    };
+  }, []);
+
+  // Initial load from AsyncStorage + Supabase cloud sync/restore
   useEffect(() => {
     let mounted = true;
     initSoundEngine();
-    loadPalmateState().then((initial) => {
+    loadPalmateState().then(async (initial) => {
       if (!mounted) return;
-      setState(initial);
-      setScreen(initial.player ? 'HOME' : 'TITLE');
+      let resolved = initial;
+
+      if (isSupabaseConfigured()) {
+        if (initial.player) {
+          setDbSync('SYNCING');
+          syncPlayerMateToDb(initial.player).then((res) => {
+            if (mounted) setDbSync(res.ok ? 'SYNCED' : 'ERROR');
+          });
+        } else {
+          const cloudPlayer = await fetchLatestPlayerMateFromDb();
+          if (mounted && cloudPlayer) {
+            resolved = { ...initial, player: cloudPlayer };
+            savePalmateState(resolved);
+            setDbSync('SYNCED');
+          } else if (mounted) {
+            setDbSync('SYNCED');
+          }
+        }
+      }
+
+      if (!mounted) return;
+      setState(resolved);
+      stateRef.current = resolved;
+      setScreen(resolved.player ? 'HOME' : 'TITLE');
       setLoaded(true);
     });
     return () => {
@@ -199,15 +251,21 @@ export default function App() {
         const next = updater(prev);
         stateRef.current = next;
         savePalmateState(next);
+        if (next.player && next.player !== prev.player) {
+          queueDbSync(next.player);
+        }
         return next;
       });
     },
-    []
+    [queueDbSync]
   );
 
   const handleCompleteSelf = useCallback(
     (char: PalmateCharacter) => {
-      updateState((prev) => ({ ...prev, player: char }));
+      const prepared: PalmateCharacter = isSupabaseConfigured()
+        ? { ...char, code: generateShareCode() }
+        : char;
+      updateState((prev) => ({ ...prev, player: prepared }));
       setScreen('HOME');
     },
     [updateState]
@@ -288,6 +346,27 @@ export default function App() {
     [updateState]
   );
 
+  const handleSpendStatPoint = useCallback(
+    (stat: StatKey) => {
+      updateState((prev) => {
+        if (!prev.player || prev.player.statPoints <= 0) return prev;
+        const b = prev.player.bonusStats;
+        return {
+          ...prev,
+          player: {
+            ...prev.player,
+            statPoints: prev.player.statPoints - 1,
+            bonusStats: {
+              ...b,
+              [stat]: b[stat] + 1,
+            },
+          },
+        };
+      });
+    },
+    [updateState]
+  );
+
   const handleBattleFinish = useCallback(
     (won: boolean) => {
       updateState((prev) => {
@@ -316,19 +395,27 @@ export default function App() {
   );
 
   const completeMinigame = useCallback(
-    (gameId: MinigameId, score: number): MoveDef | null => {
+    (gameId: MinigameId, score: number): MinigameReward => {
       const currentPlayer = stateRef.current.player;
-      if (!currentPlayer) return null;
+      if (!currentPlayer) {
+        return { move: null, expGained: 0, leveledUp: false, newLevel: 1 };
+      }
 
       const dropped = rollMinigameMoveDrop(
         gameId,
         score,
         currentPlayer.unlockedMoves
       );
+      const expGained = calcMinigameExp(score);
+      const prog = applyExpGain(
+        currentPlayer.level,
+        currentPlayer.exp,
+        currentPlayer.statPoints,
+        expGained
+      );
 
       updateState((prev) => {
         if (!prev.player) return prev;
-        const b = prev.player.bonusStats;
         const nextUnlocked =
           dropped && !prev.player.unlockedMoves.includes(dropped.id)
             ? [...prev.player.unlockedMoves, dropped.id]
@@ -339,17 +426,6 @@ export default function App() {
           !prev.player.equippedMoves.includes(dropped.id)
             ? [...prev.player.equippedMoves, dropped.id]
             : prev.player.equippedMoves;
-
-        const nextBonus =
-          score >= 8
-            ? gameId === 'CATCH' || gameId === 'JUMP'
-              ? { ...b, spd: Math.min(MAX_BONUS, b.spd + 1) }
-              : gameId === 'STOP' || gameId === 'RUSH'
-                ? { ...b, atk: Math.min(MAX_BONUS, b.atk + 1) }
-                : gameId === 'BEAT'
-                  ? { ...b, hp: Math.min(MAX_BONUS, b.hp + 1) }
-                  : { ...b, def: Math.min(MAX_BONUS, b.def + 1) }
-            : b;
 
         return {
           ...prev,
@@ -364,50 +440,57 @@ export default function App() {
             ...prev.player,
             gamesPlayed: prev.player.gamesPlayed + 1,
             mood: Math.min(3, prev.player.mood + 1),
-            bonusStats: nextBonus,
+            level: prog.level,
+            exp: prog.exp,
+            statPoints: prog.statPoints,
             unlockedMoves: nextUnlocked,
             equippedMoves: nextEquipped,
           },
         };
       });
 
-      return dropped;
+      return {
+        move: dropped,
+        expGained,
+        leveledUp: prog.levelsGained > 0,
+        newLevel: prog.level,
+      };
     },
     [updateState]
   );
 
   const handleCatchComplete = useCallback(
-    (score: number): MoveDef | null => completeMinigame('CATCH', score),
+    (score: number): MinigameReward => completeMinigame('CATCH', score),
     [completeMinigame]
   );
 
   const handleTimingComplete = useCallback(
-    (score: number): MoveDef | null => completeMinigame('STOP', score),
+    (score: number): MinigameReward => completeMinigame('STOP', score),
     [completeMinigame]
   );
 
   const handleBeatComplete = useCallback(
-    (score: number): MoveDef | null => completeMinigame('BEAT', score),
+    (score: number): MinigameReward => completeMinigame('BEAT', score),
     [completeMinigame]
   );
 
   const handleJumpComplete = useCallback(
-    (score: number): MoveDef | null => completeMinigame('JUMP', score),
+    (score: number): MinigameReward => completeMinigame('JUMP', score),
     [completeMinigame]
   );
 
   const handleMemoComplete = useCallback(
-    (score: number): MoveDef | null => completeMinigame('MEMO', score),
+    (score: number): MinigameReward => completeMinigame('MEMO', score),
     [completeMinigame]
   );
 
   const handleRushComplete = useCallback(
-    (score: number): MoveDef | null => completeMinigame('RUSH', score),
+    (score: number): MinigameReward => completeMinigame('RUSH', score),
     [completeMinigame]
   );
 
   const handleGuardComplete = useCallback(
-    (score: number): MoveDef | null => completeMinigame('GUARD', score),
+    (score: number): MinigameReward => completeMinigame('GUARD', score),
     [completeMinigame]
   );
 
@@ -472,8 +555,10 @@ export default function App() {
       return (
         <InfoScreen
           character={state.player}
+          dbSync={dbSync}
           onRename={handleRename}
           onUpdateMoves={handleUpdateMoves}
+          onSpendStatPoint={handleSpendStatPoint}
           onBack={goHome}
           onControlsChange={handleControlsChange}
         />

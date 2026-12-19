@@ -5,6 +5,7 @@ import { LcdMatrix } from '../components/LcdMatrix';
 import { LcdBar, LcdFooter, LcdHeader } from '../components/LcdUI';
 import type { DeckControls } from '../components/HandheldShell';
 import { formatMoveSpec } from '../engine/moves';
+import { MAX_LEVEL } from '../engine/progression';
 import { buildCharacterSprite, LCD_ICONS } from '../engine/spriteRenderer';
 import { playSfx, type SfxName } from '../engine/soundEngine';
 import {
@@ -15,15 +16,26 @@ import {
   MONO_FONT,
   SPRITE_PX,
 } from '../theme/lcd';
-import type { MoveDef, PalmateCharacter, SpritePose } from '../types/palmate';
+import type { MinigameReward, MoveDef, PalmateCharacter, SpritePose } from '../types/palmate';
 
 interface CommonGameProps {
   character: PalmateCharacter;
   bestScore: number;
-  onComplete: (score: number) => MoveDef | null;
+  onComplete: (score: number) => MinigameReward;
   onExit: () => void;
   onControlsChange: (controls: DeckControls) => void;
 }
+
+const RewardFooter: React.FC<{ reward: MinigameReward | null }> = ({ reward }) => {
+  if (!reward) return null;
+  if (reward.leveledUp) {
+    return <LcdFooter>{`★ LV.${reward.newLevel} UP!  +1 PT`}</LcdFooter>;
+  }
+  if (reward.newLevel >= MAX_LEVEL) {
+    return <LcdFooter>LV.10 MAX</LcdFooter>;
+  }
+  return <LcdFooter>{`+${reward.expGained} EXP`}</LcdFooter>;
+};
 
 const DropBanner: React.FC<{ move: MoveDef | null }> = ({ move }) => {
   if (!move) return null;
@@ -63,7 +75,7 @@ export const DashJumpGame: React.FC<CommonGameProps> = ({
   const [lives, setLives] = useState(3);
   const [tickCount, setTickCount] = useState(0);
   const [over, setOver] = useState(false);
-  const [droppedMove, setDroppedMove] = useState<MoveDef | null>(null);
+  const [reward, setReward] = useState<MinigameReward | null>(null);
 
   const airRef = useRef(0);
   const scoreRef = useRef(0);
@@ -77,9 +89,9 @@ export const DashJumpGame: React.FC<CommonGameProps> = ({
     setOver(true);
     if (!reportedRef.current) {
       reportedRef.current = true;
-      const drop = onComplete(scoreRef.current);
-      setDroppedMove(drop);
-      playSfx(drop ? 'get' : livesRef.current > 0 ? 'confirm' : 'lose');
+      const res = onComplete(scoreRef.current);
+      setReward(res);
+      playSfx(res.move || res.leveledUp ? 'get' : livesRef.current > 0 ? 'confirm' : 'lose');
     }
   }, [onComplete]);
 
@@ -185,7 +197,7 @@ export const DashJumpGame: React.FC<CommonGameProps> = ({
   }, [onControlsChange, onExit, over, triggerJump]);
 
   const pose: SpritePose = over
-    ? lives > 0 || droppedMove
+    ? lives > 0 || reward?.move || reward?.leveledUp
       ? 'happy'
       : 'hit'
     : airTicks > 0
@@ -221,9 +233,9 @@ export const DashJumpGame: React.FC<CommonGameProps> = ({
             <Text style={styles.scoreSummary}>
               SC {score} / HI {Math.max(bestScore, score)}
             </Text>
-            <DropBanner move={droppedMove} />
+            <DropBanner move={reward?.move ?? null} />
           </Pressable>
-          {score >= 8 ? <LcdFooter>SPD +1</LcdFooter> : null}
+          <RewardFooter reward={reward} />
         </>
       ) : (
         <Pressable style={styles.runnerStage} onPressIn={triggerJump}>
@@ -289,7 +301,7 @@ export const FlashMemoGame: React.FC<CommonGameProps> = ({
   const [score, setScore] = useState(0);
   const [banner, setBanner] = useState('WATCH');
   const [over, setOver] = useState(false);
-  const [droppedMove, setDroppedMove] = useState<MoveDef | null>(null);
+  const [reward, setReward] = useState<MinigameReward | null>(null);
 
   const scoreRef = useRef(0);
   const reportedRef = useRef(false);
@@ -307,9 +319,9 @@ export const FlashMemoGame: React.FC<CommonGameProps> = ({
     setOver(true);
     if (!reportedRef.current) {
       reportedRef.current = true;
-      const drop = onComplete(scoreRef.current);
-      setDroppedMove(drop);
-      playSfx(drop ? 'get' : scoreRef.current >= 8 ? 'confirm' : 'lose');
+      const res = onComplete(scoreRef.current);
+      setReward(res);
+      playSfx(res.move || res.leveledUp ? 'get' : scoreRef.current >= 8 ? 'confirm' : 'lose');
     }
   }, [clearTimers, onComplete]);
 
@@ -421,7 +433,7 @@ export const FlashMemoGame: React.FC<CommonGameProps> = ({
   }, [handlePressPanel, mode, onControlsChange, onExit, over]);
 
   const pose: SpritePose = over
-    ? score >= 8 || droppedMove
+    ? score >= 8 || reward?.move || reward?.leveledUp
       ? 'happy'
       : 'idle1'
     : banner.includes('OK')
@@ -446,9 +458,9 @@ export const FlashMemoGame: React.FC<CommonGameProps> = ({
             <Text style={styles.scoreSummary}>
               SC {score} / HI {Math.max(bestScore, score)}
             </Text>
-            <DropBanner move={droppedMove} />
+            <DropBanner move={reward?.move ?? null} />
           </Pressable>
-          {score >= 8 ? <LcdFooter>DEF +1</LcdFooter> : null}
+          <RewardFooter reward={reward} />
         </>
       ) : (
         <View style={styles.centerBody}>
@@ -498,7 +510,7 @@ export const RapidRushGame: React.FC<CommonGameProps> = ({
   const [taps, setTaps] = useState(0);
   const [remainMs, setRemainMs] = useState(RUSH_DURATION_MS);
   const [over, setOver] = useState(false);
-  const [droppedMove, setDroppedMove] = useState<MoveDef | null>(null);
+  const [reward, setReward] = useState<MinigameReward | null>(null);
 
   const tapsRef = useRef(0);
   const reportedRef = useRef(false);
@@ -517,9 +529,9 @@ export const RapidRushGame: React.FC<CommonGameProps> = ({
         if (!reportedRef.current) {
           reportedRef.current = true;
           const finalSc = computeScore(tapsRef.current);
-          const drop = onComplete(finalSc);
-          setDroppedMove(drop);
-          playSfx(drop ? 'get' : finalSc >= 8 ? 'confirm' : 'lose');
+          const res = onComplete(finalSc);
+          setReward(res);
+          playSfx(res.move || res.leveledUp ? 'get' : finalSc >= 8 ? 'confirm' : 'lose');
         }
       }
     }, 60);
@@ -561,7 +573,7 @@ export const RapidRushGame: React.FC<CommonGameProps> = ({
 
   const score = computeScore(taps);
   const pose: SpritePose = over
-    ? score >= 8 || droppedMove
+    ? score >= 8 || reward?.move || reward?.leveledUp
       ? 'happy'
       : 'idle1'
     : taps % 2 === 1
@@ -584,9 +596,9 @@ export const RapidRushGame: React.FC<CommonGameProps> = ({
             <Text style={styles.scoreSummary}>
               SC {score}/16 / HI {Math.max(bestScore, score)}
             </Text>
-            <DropBanner move={droppedMove} />
+            <DropBanner move={reward?.move ?? null} />
           </Pressable>
-          {score >= 8 ? <LcdFooter>ATK +1</LcdFooter> : null}
+          <RewardFooter reward={reward} />
         </>
       ) : (
         <Pressable style={styles.centerBody} onPressIn={mash}>
@@ -627,7 +639,7 @@ export const GuardClashGame: React.FC<CommonGameProps> = ({
   const [feedback, setFeedback] = useState('READY');
   const [pose, setPose] = useState<SpritePose>('idle1');
   const [over, setOver] = useState(false);
-  const [droppedMove, setDroppedMove] = useState<MoveDef | null>(null);
+  const [reward, setReward] = useState<MinigameReward | null>(null);
 
   const scoreRef = useRef(0);
   const activeDirRef = useRef<number | null>(null);
@@ -650,9 +662,9 @@ export const GuardClashGame: React.FC<CommonGameProps> = ({
         setOver(true);
         if (!reportedRef.current) {
           reportedRef.current = true;
-          const drop = onComplete(scoreRef.current);
-          setDroppedMove(drop);
-          playSfx(drop ? 'get' : scoreRef.current >= 8 ? 'confirm' : 'lose');
+          const res = onComplete(scoreRef.current);
+          setReward(res);
+          playSfx(res.move || res.leveledUp ? 'get' : scoreRef.current >= 8 ? 'confirm' : 'lose');
         }
       } else {
         setRound(curRound + 1);
@@ -752,7 +764,7 @@ export const GuardClashGame: React.FC<CommonGameProps> = ({
 
   const sprite = buildCharacterSprite(
     character.genes,
-    over ? (score >= 8 || droppedMove ? 'happy' : 'idle1') : pose,
+    over ? (score >= 8 || reward?.move || reward?.leveledUp ? 'happy' : 'idle1') : pose,
     character.palmSigil
   );
 
@@ -771,9 +783,9 @@ export const GuardClashGame: React.FC<CommonGameProps> = ({
             <Text style={styles.scoreSummary}>
               SC {score}/16 / HI {Math.max(bestScore, score)}
             </Text>
-            <DropBanner move={droppedMove} />
+            <DropBanner move={reward?.move ?? null} />
           </Pressable>
-          {score >= 8 ? <LcdFooter>DEF +1</LcdFooter> : null}
+          <RewardFooter reward={reward} />
         </>
       ) : (
         <View style={styles.centerBody}>

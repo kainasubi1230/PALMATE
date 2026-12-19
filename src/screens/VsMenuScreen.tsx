@@ -19,6 +19,11 @@ import { createRivalFromCode } from '../engine/characterGenerator';
 import { TYPE_MARK } from '../engine/moves';
 import { buildCharacterSprite } from '../engine/spriteRenderer';
 import {
+  fetchMateByIdFromDb,
+  fetchOnlineMatesFromDb,
+} from '../services/mateRepository';
+import { isSupabaseConfigured } from '../services/supabaseClient';
+import {
   LCD,
   LCD_BORDER,
   LCD_SPACE,
@@ -51,35 +56,103 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [codeInput, setCodeInput] = useState('');
   const [codeErr, setCodeErr] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [dbPreview, setDbPreview] = useState<RivalRecord | null>(null);
+  const [onlineRivals, setOnlineRivals] = useState<RivalRecord[]>([]);
 
-  const decodedPreview = React.useMemo(() => {
+  // Fetch recently synced real characters from Supabase DB when VS opens
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    let active = true;
+    fetchOnlineMatesFromDb(player.id, 15).then((rows) => {
+      if (active) setOnlineRivals(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, [player.id]);
+
+  // Merge DB mates + local scanned/starter rivals without duplicate share codes
+  const mergedRivals = React.useMemo(() => {
+    const seen = new Set<string>();
+    const out: RivalRecord[] = [];
+    for (const rv of [...onlineRivals, ...rivals]) {
+      const key = rv.code.toUpperCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(rv);
+    }
+    return out;
+  }, [onlineRivals, rivals]);
+
+  // Live lookup by DB ID (6-char XXX-XXX) or fallback to offline 9-char code
+  useEffect(() => {
     const clean = codeInput.replace(/[^A-Za-z0-9]/g, '');
-    if (clean.length !== 9) return null;
-    return createRivalFromCode(clean);
+    if (clean.length !== 6 && clean.length !== 9) {
+      setDbPreview(null);
+      setSearching(false);
+      return;
+    }
+
+    let cancelled = false;
+    if (isSupabaseConfigured()) {
+      setSearching(true);
+      fetchMateByIdFromDb(clean).then((found) => {
+        if (cancelled) return;
+        setSearching(false);
+        if (found) {
+          setDbPreview(found);
+          setCodeErr(false);
+        } else if (clean.length === 9) {
+          setDbPreview(createRivalFromCode(clean));
+        } else {
+          setDbPreview(null);
+        }
+      });
+    } else if (clean.length === 9) {
+      setDbPreview(createRivalFromCode(clean));
+    } else {
+      setDbPreview(null);
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, [codeInput]);
 
-  const handleSubmitCode = useCallback(() => {
-    if (decodedPreview) {
+  const handleSubmitCode = useCallback(async () => {
+    if (dbPreview) {
       setCodeErr(false);
-      onStartBattle(decodedPreview, true);
-    } else {
-      setCodeErr(true);
+      onStartBattle(dbPreview, true);
+      return;
     }
-  }, [decodedPreview, onStartBattle]);
+    const clean = codeInput.replace(/[^A-Za-z0-9]/g, '');
+    if (isSupabaseConfigured() && (clean.length === 6 || clean.length === 9)) {
+      setSearching(true);
+      const found = await fetchMateByIdFromDb(clean);
+      setSearching(false);
+      if (found) {
+        setCodeErr(false);
+        onStartBattle(found, true);
+        return;
+      }
+    }
+    setCodeErr(true);
+  }, [codeInput, dbPreview, onStartBattle]);
 
   const handleCycleRival = useCallback(() => {
-    if (rivals.length === 0) return;
-    setSelectedIdx((i) => (i + 1) % rivals.length);
-  }, [rivals.length]);
+    if (mergedRivals.length === 0) return;
+    setSelectedIdx((i) => (i + 1) % mergedRivals.length);
+  }, [mergedRivals.length]);
 
   const handleFightSelected = useCallback(() => {
     if (tab === 'CODE') {
       handleSubmitCode();
       return;
     }
-    const target = rivals[selectedIdx];
+    const target = mergedRivals[selectedIdx];
     if (target) onStartBattle(target, false);
-  }, [handleSubmitCode, onStartBattle, rivals, selectedIdx, tab]);
+  }, [handleSubmitCode, mergedRivals, onStartBattle, selectedIdx, tab]);
 
   useEffect(() => {
     if (tab === 'CODE') {
@@ -113,7 +186,7 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
 
   return (
     <View style={styles.root}>
-      <LcdHeader left="VS" right={`${rivals.length}`} />
+      <LcdHeader left="VS" right={`${mergedRivals.length}`} />
 
       <View style={styles.body}>
         <LcdActionButton
@@ -125,7 +198,7 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
         <LcdSegmentedTabs
           items={[
             { key: 'RIVALS', label: 'LIST' },
-            { key: 'CODE', label: 'CODE' },
+            { key: 'CODE', label: 'ID' },
           ]}
           activeKey={tab}
           onSelect={setTab}
@@ -133,7 +206,7 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
 
         {tab === 'RIVALS' ? (
           <ScrollView style={styles.list} showsVerticalScrollIndicator={false}>
-            {rivals.map((rv, idx) => {
+            {mergedRivals.map((rv, idx) => {
               const active = idx === selectedIdx;
               const miniSprite = buildCharacterSprite(rv.genes, 'idle1', rv.palmSigil);
               return (
@@ -161,6 +234,7 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
                     </Text>
                   </View>
                   <Text style={[styles.rivalHp, active && styles.textInv]}>
+                    {rv.source === 'db' ? '● ' : ''}
                     {TYPE_MARK[rv.archetype]} HP{rv.stats.hp}
                   </Text>
                 </Pressable>
@@ -176,7 +250,7 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
                 setCodeInput(v.toUpperCase());
                 setCodeErr(false);
               }}
-              placeholder="XXX-XXX-XXX"
+              placeholder={isSupabaseConfigured() ? 'XXX-XXX' : 'XXX-XXX-XXX'}
               placeholderTextColor={LCD.screenMid}
               autoCapitalize="characters"
               autoCorrect={false}
@@ -184,22 +258,28 @@ export const VsMenuScreen: React.FC<VsMenuScreenProps> = ({
               returnKeyType="go"
               onSubmitEditing={handleSubmitCode}
             />
-            {decodedPreview ? (
+            {searching ? (
+              <Text style={styles.codeHint}>...</Text>
+            ) : dbPreview ? (
               <LcdBox style={styles.decodedBox}>
                 <LcdMatrix
-                  grid={buildCharacterSprite(decodedPreview.genes, 'idle1')}
+                  grid={buildCharacterSprite(
+                    dbPreview.genes,
+                    'idle1',
+                    dbPreview.palmSigil
+                  )}
                   pixelSize={2.8}
                   gap={0.3}
                 />
                 <View>
-                  <Text style={styles.rivalName}>{decodedPreview.name}</Text>
+                  <Text style={styles.rivalName}>{dbPreview.name}</Text>
                   <Text style={styles.rivalSub}>
-                    {TYPE_MARK[decodedPreview.archetype]} HP{decodedPreview.stats.hp} ATK{decodedPreview.stats.atk}
+                    {TYPE_MARK[dbPreview.archetype]} HP{dbPreview.stats.hp} ATK{dbPreview.stats.atk}
                   </Text>
                 </View>
               </LcdBox>
             ) : codeErr ? (
-              <Text style={styles.codeHint}>✕ INVALID</Text>
+              <Text style={styles.codeHint}>✕ NOT FOUND</Text>
             ) : null}
           </View>
         )}

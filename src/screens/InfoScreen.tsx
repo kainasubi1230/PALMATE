@@ -19,7 +19,9 @@ import { PulseScope } from '../components/PulseScope';
 import type { DeckControls } from '../components/HandheldShell';
 import { totalStats } from '../engine/characterGenerator';
 import { formatMoveSpec, getMoveById, MOVE_LIST, TYPE_MARK } from '../engine/moves';
+import { expToNextLevel, MAX_LEVEL } from '../engine/progression';
 import { playSfx } from '../engine/soundEngine';
+import type { DbSyncState } from '../services/mateRepository';
 import { buildCharacterSprite } from '../engine/spriteRenderer';
 import {
   LCD,
@@ -28,12 +30,14 @@ import {
   LCD_TYPE,
   MONO_FONT,
 } from '../theme/lcd';
-import type { PalmateCharacter } from '../types/palmate';
+import type { PalmateCharacter, StatKey } from '../types/palmate';
 
 interface InfoScreenProps {
   character: PalmateCharacter;
+  dbSync?: DbSyncState;
   onRename: (name: string) => void;
   onUpdateMoves: (equippedMoves: string[]) => void;
+  onSpendStatPoint: (stat: StatKey) => void;
   onBack: () => void;
   onControlsChange: (controls: DeckControls) => void;
 }
@@ -42,8 +46,10 @@ type InfoView = 'MATE' | 'PALM' | 'BIO';
 
 export const InfoScreen: React.FC<InfoScreenProps> = ({
   character,
+  dbSync = 'OFFLINE',
   onRename,
   onUpdateMoves,
+  onSpendStatPoint,
   onBack,
   onControlsChange,
 }) => {
@@ -348,27 +354,84 @@ export const InfoScreen: React.FC<InfoScreenProps> = ({
               )}
 
               <Text style={styles.recordText} numberOfLines={1}>
-                ☆{character.wins}  ♥{bio.bpm}
+                LV.{character.level}  ☆{character.wins}  ♥{bio.bpm}
               </Text>
               <Text style={styles.codeInline} numberOfLines={1}>
-                {character.code}
+                {character.level >= MAX_LEVEL
+                  ? 'EXP MAX'
+                  : `EXP ${character.exp}/${expToNextLevel(character.level)}`}{' '}
+                • {character.code}
+                {dbSync === 'SYNCED' ? ' ●' : dbSync === 'SYNCING' ? ' …' : ''}
               </Text>
             </View>
           </View>
 
-          {/* Compact 2x2 Stats Grid */}
-          <View style={styles.statsGrid}>
-            <View style={styles.statCell}>
-              <LcdBar label="HP" value={stats.hp} max={48} segments={6} height={6} showValue />
-            </View>
-            <View style={styles.statCell}>
-              <LcdBar label="ATK" value={stats.atk} max={22} segments={6} height={6} showValue />
-            </View>
-            <View style={styles.statCell}>
-              <LcdBar label="SPD" value={stats.spd} max={24} segments={6} height={6} showValue />
-            </View>
-            <View style={styles.statCell}>
-              <LcdBar label="DEF" value={stats.def} max={22} segments={6} height={6} showValue />
+          {/* Compact 2x2 Stats Grid (+1 PT allocation on ATK / SPD / DEF when points available) */}
+          <View style={styles.statsSection}>
+            {character.statPoints > 0 ? (
+              <View style={styles.ptBanner}>
+                <Text style={styles.ptText}>★ +1 PT ×{character.statPoints}</Text>
+              </View>
+            ) : null}
+
+            <View style={styles.statsGrid}>
+              <View style={styles.statCell}>
+                <LcdBar label="HP" value={stats.hp} max={48} segments={6} height={6} showValue />
+              </View>
+              <View style={styles.statCellRow}>
+                <View style={styles.statBarFlex}>
+                  <LcdBar label="ATK" value={stats.atk} max={28} segments={6} height={6} showValue />
+                </View>
+                {character.statPoints > 0 ? (
+                  <Pressable
+                    style={styles.plusBtn}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                      playSfx('buff');
+                      onSpendStatPoint('atk');
+                    }}
+                    hitSlop={6}
+                  >
+                    <Text style={styles.plusText}>+</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              <View style={styles.statCellRow}>
+                <View style={styles.statBarFlex}>
+                  <LcdBar label="SPD" value={stats.spd} max={30} segments={6} height={6} showValue />
+                </View>
+                {character.statPoints > 0 ? (
+                  <Pressable
+                    style={styles.plusBtn}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                      playSfx('buff');
+                      onSpendStatPoint('spd');
+                    }}
+                    hitSlop={6}
+                  >
+                    <Text style={styles.plusText}>+</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              <View style={styles.statCellRow}>
+                <View style={styles.statBarFlex}>
+                  <LcdBar label="DEF" value={stats.def} max={28} segments={6} height={6} showValue />
+                </View>
+                {character.statPoints > 0 ? (
+                  <Pressable
+                    style={styles.plusBtn}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                      playSfx('buff');
+                      onSpendStatPoint('def');
+                    }}
+                    hitSlop={6}
+                  >
+                    <Text style={styles.plusText}>+</Text>
+                  </Pressable>
+                ) : null}
+              </View>
             </View>
           </View>
 
@@ -486,17 +549,56 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
     color: LCD.screenMid,
   },
+  statsSection: {
+    borderTopWidth: LCD_BORDER,
+    borderTopColor: LCD.screenInk,
+    paddingTop: 6,
+    gap: 5,
+  },
+  ptBanner: {
+    alignSelf: 'flex-start',
+    backgroundColor: LCD.screenInk,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+  },
+  ptText: {
+    fontFamily: MONO_FONT,
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+    color: LCD.screenBg,
+  },
   statsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'space-between',
     rowGap: 5,
-    borderTopWidth: LCD_BORDER,
-    borderTopColor: LCD.screenInk,
-    paddingTop: 6,
   },
   statCell: {
     width: '48%',
+  },
+  statCellRow: {
+    width: '48%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  statBarFlex: {
+    flex: 1,
+  },
+  plusBtn: {
+    backgroundColor: LCD.screenInk,
+    width: 17,
+    height: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  plusText: {
+    fontFamily: MONO_FONT,
+    fontSize: 12,
+    fontWeight: '700',
+    color: LCD.screenBg,
+    lineHeight: 14,
   },
   wazaSection: {
     borderTopWidth: LCD_BORDER,

@@ -10,6 +10,7 @@ import {
 } from '../components/LcdUI';
 import type { DeckControls } from '../components/HandheldShell';
 import { formatMoveSpec, MOVE_LIST } from '../engine/moves';
+import { MAX_LEVEL } from '../engine/progression';
 import { buildCharacterSprite, LCD_ICONS } from '../engine/spriteRenderer';
 import { playSfx } from '../engine/soundEngine';
 import {
@@ -20,7 +21,7 @@ import {
   MONO_FONT,
   SPRITE_PX,
 } from '../theme/lcd';
-import type { MoveDef, PalmateCharacter } from '../types/palmate';
+import type { MinigameReward, MoveDef, PalmateCharacter } from '../types/palmate';
 
 /* ============================================================================
  * PLAY START SCREEN (RANDOM MINI-GAME LOBBY WITH START BUTTON)
@@ -109,6 +110,17 @@ const DropBanner: React.FC<{ move: MoveDef | null }> = ({ move }) => {
   );
 };
 
+const RewardFooter: React.FC<{ reward: MinigameReward | null }> = ({ reward }) => {
+  if (!reward) return null;
+  if (reward.leveledUp) {
+    return <LcdFooter>{`★ LV.${reward.newLevel} UP!  +1 PT`}</LcdFooter>;
+  }
+  if (reward.newLevel >= MAX_LEVEL) {
+    return <LcdFooter>LV.10 MAX</LcdFooter>;
+  }
+  return <LcdFooter>{`+${reward.expGained} EXP`}</LcdFooter>;
+};
+
 /* ============================================================================
  * GAME 1: DROP CATCH (5-lane LCD Handheld Game -> WAVE / CORE moves)
  * ========================================================================== */
@@ -123,7 +135,7 @@ interface DropItem {
 interface DropCatchProps {
   character: PalmateCharacter;
   bestScore: number;
-  onComplete: (score: number) => MoveDef | null;
+  onComplete: (score: number) => MinigameReward;
   onExit: () => void;
   onControlsChange: (controls: DeckControls) => void;
 }
@@ -143,7 +155,7 @@ export const DropCatchGame: React.FC<DropCatchProps> = ({
   const [score, setScore] = useState(0);
   const [lives, setLives] = useState(3);
   const [over, setOver] = useState(false);
-  const [droppedMove, setDroppedMove] = useState<MoveDef | null>(null);
+  const [reward, setReward] = useState<MinigameReward | null>(null);
 
   const laneRef = useRef(2);
   const scoreRef = useRef(0);
@@ -203,9 +215,9 @@ export const DropCatchGame: React.FC<DropCatchProps> = ({
             setOver(true);
             if (!reportedRef.current) {
               reportedRef.current = true;
-              const drop = onComplete(scoreRef.current);
-              setDroppedMove(drop);
-              playSfx(drop ? 'get' : 'lose');
+              const res = onComplete(scoreRef.current);
+              setReward(res);
+              playSfx(res.move || res.leveledUp ? 'get' : 'lose');
             }
           } else {
             playSfx('miss');
@@ -251,7 +263,7 @@ export const DropCatchGame: React.FC<DropCatchProps> = ({
 
   const sprite = buildCharacterSprite(
     character.genes,
-    over ? (droppedMove ? 'happy' : 'hit') : 'idle1',
+    over ? (reward?.move || reward?.leveledUp ? 'happy' : 'hit') : 'idle1',
     character.palmSigil
   );
 
@@ -281,9 +293,9 @@ export const DropCatchGame: React.FC<DropCatchProps> = ({
             <Text style={styles.scoreSummary}>
               SC {score} / HI {Math.max(bestScore, score)}
             </Text>
-            <DropBanner move={droppedMove} />
+            <DropBanner move={reward?.move ?? null} />
           </Pressable>
-          {score >= 8 ? <LcdFooter>SPD +1</LcdFooter> : null}
+          <RewardFooter reward={reward} />
         </>
       ) : (
         <View style={styles.catchBoard}>
@@ -328,7 +340,7 @@ export const DropCatchGame: React.FC<DropCatchProps> = ({
 interface TimingGameProps {
   character: PalmateCharacter;
   bestScore: number;
-  onComplete: (score: number) => MoveDef | null;
+  onComplete: (score: number) => MinigameReward;
   onExit: () => void;
   onControlsChange: (controls: DeckControls) => void;
 }
@@ -350,7 +362,7 @@ export const TimingSlashGame: React.FC<TimingGameProps> = ({
   const [feedback, setFeedback] = useState('READY');
   const [paused, setPaused] = useState(false);
   const [over, setOver] = useState(false);
-  const [droppedMove, setDroppedMove] = useState<MoveDef | null>(null);
+  const [reward, setReward] = useState<MinigameReward | null>(null);
 
   const posRef = useRef(0);
   const dirRef = useRef(1);
@@ -407,9 +419,9 @@ export const TimingSlashGame: React.FC<TimingGameProps> = ({
         setPaused(false);
         if (!reportedRef.current) {
           reportedRef.current = true;
-          const drop = onComplete(scoreRef.current);
-          setDroppedMove(drop);
-          playSfx(drop ? 'get' : scoreRef.current >= 8 ? 'confirm' : 'lose');
+          const res = onComplete(scoreRef.current);
+          setReward(res);
+          playSfx(res.move || res.leveledUp ? 'get' : scoreRef.current >= 8 ? 'confirm' : 'lose');
         }
       } else {
         setRound((r) => r + 1);
@@ -440,7 +452,7 @@ export const TimingSlashGame: React.FC<TimingGameProps> = ({
   }, [handleStop, onControlsChange, onExit, over]);
 
   const pose = over
-    ? score >= 8 || droppedMove
+    ? score >= 8 || reward?.move || reward?.leveledUp
       ? 'happy'
       : 'idle1'
     : paused
@@ -465,9 +477,9 @@ export const TimingSlashGame: React.FC<TimingGameProps> = ({
             <Text style={styles.scoreSummary}>
               SC {score}/15 / HI {Math.max(bestScore, score)}
             </Text>
-            <DropBanner move={droppedMove} />
+            <DropBanner move={reward?.move ?? null} />
           </Pressable>
-          {score >= 8 ? <LcdFooter>ATK +1</LcdFooter> : null}
+          <RewardFooter reward={reward} />
         </>
       ) : (
         <Pressable style={styles.timingBody} onPressIn={handleStop}>
@@ -496,7 +508,7 @@ export const TimingSlashGame: React.FC<TimingGameProps> = ({
 interface PulseBeatProps {
   character: PalmateCharacter;
   bestScore: number;
-  onComplete: (score: number) => MoveDef | null;
+  onComplete: (score: number) => MinigameReward;
   onExit: () => void;
   onControlsChange: (controls: DeckControls) => void;
 }
@@ -521,7 +533,7 @@ export const PulseBeatGame: React.FC<PulseBeatProps> = ({
   const [feedback, setFeedback] = useState('BPM SYNC');
   const [pose, setPose] = useState<'idle1' | 'happy' | 'hit'>('idle1');
   const [over, setOver] = useState(false);
-  const [droppedMove, setDroppedMove] = useState<MoveDef | null>(null);
+  const [reward, setReward] = useState<MinigameReward | null>(null);
 
   const stepRef = useRef(BEAT_TRACK - 1);
   const beatNumRef = useRef(1);
@@ -533,9 +545,9 @@ export const PulseBeatGame: React.FC<PulseBeatProps> = ({
     setOver(true);
     if (!reportedRef.current) {
       reportedRef.current = true;
-      const drop = onComplete(scoreRef.current);
-      setDroppedMove(drop);
-      playSfx(drop ? 'get' : scoreRef.current >= 8 ? 'confirm' : 'lose');
+      const res = onComplete(scoreRef.current);
+      setReward(res);
+      playSfx(res.move || res.leveledUp ? 'get' : scoreRef.current >= 8 ? 'confirm' : 'lose');
     }
   }, [onComplete]);
 
@@ -623,7 +635,7 @@ export const PulseBeatGame: React.FC<PulseBeatProps> = ({
 
   const sprite = buildCharacterSprite(
     character.genes,
-    over ? (score >= 8 || droppedMove ? 'happy' : 'idle1') : pose,
+    over ? (score >= 8 || reward?.move || reward?.leveledUp ? 'happy' : 'idle1') : pose,
     character.palmSigil
   );
 
@@ -642,9 +654,9 @@ export const PulseBeatGame: React.FC<PulseBeatProps> = ({
             <Text style={styles.scoreSummary}>
               SC {score}/16 / HI {Math.max(bestScore, score)}
             </Text>
-            <DropBanner move={droppedMove} />
+            <DropBanner move={reward?.move ?? null} />
           </Pressable>
-          {score >= 8 ? <LcdFooter>HP +1</LcdFooter> : null}
+          <RewardFooter reward={reward} />
         </>
       ) : (
         <Pressable style={styles.timingBody} onPressIn={handleTapBeat}>

@@ -114,7 +114,7 @@ function normalizeCharacter(raw: unknown): PalmateCharacter | null {
   return {
     id: typeof r.id === 'string' ? r.id : `pm_${Date.now()}`,
     name: typeof r.name === 'string' ? r.name : 'パルト',
-    code: encodeGenes(genes),
+    code: typeof r.code === 'string' && r.code.length >= 6 ? r.code : encodeGenes(genes),
     archetype,
     bodyStyle: BODY_STYLES[genes.bodyShape],
     motionStyle: MOTION_STYLES[genes.motion],
@@ -129,6 +129,9 @@ function normalizeCharacter(raw: unknown): PalmateCharacter | null {
     palmSigil: Array.isArray(r.palmSigil) ? (r.palmSigil as number[][]) : undefined,
     unlockedMoves,
     equippedMoves,
+    level: typeof r.level === 'number' ? Math.max(1, Math.min(10, r.level)) : 1,
+    exp: typeof r.exp === 'number' ? Math.max(0, r.exp) : 0,
+    statPoints: typeof r.statPoints === 'number' ? Math.max(0, r.statPoints) : 0,
     mood: typeof r.mood === 'number' ? r.mood : 3,
     wins: typeof r.wins === 'number' ? r.wins : 0,
     losses: typeof r.losses === 'number' ? r.losses : 0,
@@ -146,7 +149,7 @@ function normalizeRival(raw: unknown): RivalRecord | null {
   return {
     id: typeof r.id === 'string' ? r.id : `rv_${Date.now()}`,
     name: typeof r.name === 'string' ? r.name : 'ノラテ',
-    code: encodeGenes(genes),
+    code: typeof r.code === 'string' && r.code.length >= 6 ? r.code : encodeGenes(genes),
     archetype: ARCHETYPES[genes.archetype],
     bodyStyle: BODY_STYLES[genes.bodyShape],
     motionStyle: MOTION_STYLES[genes.motion],
@@ -161,7 +164,13 @@ function normalizeRival(raw: unknown): RivalRecord | null {
         : getRivalMoves(ARCHETYPES[genes.archetype], genes),
     palmPreview: Array.isArray(r.palmPreview) ? (r.palmPreview as number[][]) : undefined,
     scannedAt: typeof r.scannedAt === 'number' ? r.scannedAt : 0,
-    source: r.source === 'scan' || r.source === 'code' || r.source === 'stray' ? r.source : 'stray',
+    source:
+      r.source === 'scan' ||
+      r.source === 'code' ||
+      r.source === 'stray' ||
+      r.source === 'db'
+        ? r.source
+        : 'stray',
   };
 }
 

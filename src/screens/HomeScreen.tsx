@@ -1,6 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+} from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { Accelerometer } from 'expo-sensors';
 import { LcdMatrix } from '../components/LcdMatrix';
 import { LcdHeader } from '../components/LcdUI';
 import type { DeckControls } from '../components/HandheldShell';
@@ -39,6 +46,12 @@ const DOCK_ITEMS: Array<{
 ];
 
 const HOME_DOCK_INDEX = 2;
+const GYRO_SPRITE_PX = 4.6;
+const GYRO_SPRITE_HALF = (24 * (GYRO_SPRITE_PX + 0.5)) / 2;
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   character,
@@ -55,6 +68,51 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [bubble, setBubble] = useState<string | null>(null);
   const [happyLock, setHappyLock] = useState(false);
 
+  // GYRO tilt-slide sandbox mode
+  const [gyroOn, setGyroOn] = useState(false);
+  const [slidePos, setSlidePos] = useState({ x: 0, y: 0, rot: 0 });
+  const stageSizeRef = useRef({ w: 260, h: 280 });
+  const physRef = useRef({
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    baseY: null as number | null,
+    lastBonkAt: 0,
+    bonkLockUntil: 0,
+  });
+  const happyLockRef = useRef(false);
+  happyLockRef.current = happyLock;
+
+  const handleStageLayout = useCallback((e: LayoutChangeEvent) => {
+    const { width, height } = e.nativeEvent.layout;
+    if (width > 0 && height > 0) {
+      stageSizeRef.current = { w: width, h: height };
+    }
+  }, []);
+
+  const toggleGyro = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setGyroOn((prev) => {
+      const next = !prev;
+      playSfx(next ? 'confirm' : 'back');
+      physRef.current = {
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        baseY: null,
+        lastBonkAt: 0,
+        bonkLockUntil: 0,
+      };
+      setSlidePos({ x: 0, y: 0, rot: 0 });
+      setPose('idle1');
+      setBubble(null);
+      return next;
+    });
+  }, []);
+
+  // Heartbeat idle & autonomous walk (wander paused while GYRO is ON)
   useEffect(() => {
     const motion = character.motionStyle;
     const bpm = character.bio?.bpm ?? 72;
@@ -62,18 +120,25 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
     const tick = setInterval(() => {
       setBeatPulse((b) => !b);
-      if (happyLock) return;
+      if (happyLockRef.current) return;
+      if (gyroOn && Date.now() < physRef.current.bonkLockUntil) return;
       setPose((p) => {
         const next = p === 'idle1' ? 'idle2' : 'idle1';
-        if (motion === 'BOUNCE') setBobY(next === 'idle2' ? -6 : 0);
-        else if (motion === 'FLOAT') setBobY(next === 'idle2' ? -5 : -1);
-        else setBobY(0);
+        if (!gyroOn) {
+          if (motion === 'BOUNCE') setBobY(next === 'idle2' ? -6 : 0);
+          else if (motion === 'FLOAT') setBobY(next === 'idle2' ? -5 : -1);
+          else setBobY(0);
+        }
         return next;
       });
     }, halfBeatMs);
 
+    if (gyroOn) {
+      return () => clearInterval(tick);
+    }
+
     const wander = setInterval(() => {
-      if (happyLock) return;
+      if (happyLockRef.current) return;
       if (motion === 'QUIRK' && Math.random() < 0.45) {
         setFacingLeft((f) => !f);
       } else {
@@ -102,7 +167,89 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       clearInterval(tick);
       clearInterval(wander);
     };
-  }, [character.bio?.bpm, character.motionStyle, happyLock]);
+  }, [character.bio?.bpm, character.motionStyle, gyroOn]);
+
+  // GYRO tilt-slide gravity physics loop
+  useEffect(() => {
+    if (!gyroOn) return;
+    let mounted = true;
+    Accelerometer.setUpdateInterval(33);
+
+    const sub = Accelerometer.addListener(({ x, y }) => {
+      if (!mounted) return;
+      const p = physRef.current;
+
+      // Auto-calibrate resting pitch angle on first sample
+      if (p.baseY === null) {
+        p.baseY = clamp(y, -0.82, -0.15);
+      }
+
+      const rawTx = x;
+      const rawTy = -(y - p.baseY); // tilt bottom down -> +y (down), top down -> -y (up)
+      const tx = Math.abs(rawTx) < 0.07 ? 0 : rawTx;
+      const ty = Math.abs(rawTy) < 0.07 ? 0 : rawTy;
+
+      // Slippery "ずるずる" sliding friction & gentle acceleration
+      p.vx = clamp(p.vx * 0.9 + tx * 2.15, -14, 14);
+      p.vy = clamp(p.vy * 0.9 + ty * 2.15, -14, 14);
+
+      p.x += p.vx;
+      p.y += p.vy;
+
+      const maxX = Math.max(24, stageSizeRef.current.w / 2 - GYRO_SPRITE_HALF - 4);
+      const maxY = Math.max(24, stageSizeRef.current.h / 2 - GYRO_SPRITE_HALF - 4);
+
+      let bonked = false;
+      const hitSpeed = Math.max(Math.abs(p.vx), Math.abs(p.vy));
+
+      if (p.x > maxX) {
+        p.x = maxX;
+        if (p.vx > 2.2) bonked = true;
+        p.vx = -p.vx * 0.36;
+      } else if (p.x < -maxX) {
+        p.x = -maxX;
+        if (p.vx < -2.2) bonked = true;
+        p.vx = -p.vx * 0.36;
+      }
+
+      if (p.y > maxY) {
+        p.y = maxY;
+        if (p.vy > 2.2) bonked = true;
+        p.vy = -p.vy * 0.36;
+      } else if (p.y < -maxY) {
+        p.y = -maxY;
+        if (p.vy < -2.2) bonked = true;
+        p.vy = -p.vy * 0.36;
+      }
+
+      if (p.vx < -0.55) setFacingLeft(true);
+      else if (p.vx > 0.55) setFacingLeft(false);
+
+      const now = Date.now();
+      if (bonked && hitSpeed > 2.2 && now - p.lastBonkAt > 280) {
+        p.lastBonkAt = now;
+        p.bonkLockUntil = now + 240;
+        if (!happyLockRef.current) {
+          setPose('hit');
+          setBubble('!');
+          setTimeout(() => {
+            if (!mounted) return;
+            setBubble((cur) => (cur === '!' ? null : cur));
+          }, 320);
+        }
+        playSfx('pulse');
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      }
+
+      const rot = clamp(p.vx * 2.2, -18, 18);
+      setSlidePos({ x: p.x, y: p.y, rot });
+    });
+
+    return () => {
+      mounted = false;
+      sub.remove();
+    };
+  }, [gyroOn]);
 
   const triggerPet = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -177,39 +324,72 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </View>
         }
         right={
-          <View style={styles.heartsRow}>
-            {[1, 2, 3].map((pip) => (
-              <LcdMatrix
-                key={pip}
-                grid={character.mood >= pip ? LCD_ICONS.heart : LCD_ICONS.heartEmpty}
-                pixelSize={2}
-                gap={0}
-              />
-            ))}
+          <View style={styles.headerRight}>
+            <Pressable
+              style={[styles.gyroBtn, gyroOn && styles.gyroBtnOn]}
+              onPress={toggleGyro}
+              hitSlop={6}
+            >
+              <Text style={[styles.gyroText, gyroOn && styles.gyroTextOn]}>
+                GYRO
+              </Text>
+            </Pressable>
+            <View style={styles.heartsRow}>
+              {[1, 2, 3].map((pip) => (
+                <LcdMatrix
+                  key={pip}
+                  grid={character.mood >= pip ? LCD_ICONS.heart : LCD_ICONS.heartEmpty}
+                  pixelSize={2}
+                  gap={0}
+                />
+              ))}
+            </View>
           </View>
         }
       />
 
-      <Pressable style={styles.stage} onPress={triggerPet}>
-        <View style={styles.bubbleSlot}>
-          {bubble ? <Text style={styles.bubbleText}>{bubble}</Text> : null}
-        </View>
+      <Pressable
+        style={styles.stage}
+        onPress={triggerPet}
+        onLayout={handleStageLayout}
+      >
+        {!gyroOn ? (
+          <View style={styles.bubbleSlot}>
+            {bubble ? <Text style={styles.bubbleText}>{bubble}</Text> : null}
+          </View>
+        ) : null}
 
         <View
           style={[
             styles.spriteHolder,
-            { transform: [{ translateX: walkOffset * 26 }, { translateY: bobY }] },
+            gyroOn
+              ? {
+                  transform: [
+                    { translateX: slidePos.x },
+                    { translateY: slidePos.y },
+                    { rotate: `${slidePos.rot}deg` },
+                  ],
+                }
+              : {
+                  transform: [
+                    { translateX: walkOffset * 26 },
+                    { translateY: bobY },
+                  ],
+                },
           ]}
         >
+          {gyroOn && bubble ? (
+            <Text style={styles.gyroBubble}>{bubble}</Text>
+          ) : null}
           <LcdMatrix
             grid={sprite}
-            pixelSize={SPRITE_PX.hero}
-            gap={0.7}
+            pixelSize={gyroOn ? GYRO_SPRITE_PX : SPRITE_PX.hero}
+            gap={gyroOn ? 0.5 : 0.7}
             flipX={facingLeft}
           />
         </View>
 
-        <View style={styles.groundLine} />
+        {!gyroOn ? <View style={styles.groundLine} /> : null}
       </Pressable>
 
       <View style={styles.dock}>
@@ -273,26 +453,39 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: LCD.screenMid,
   },
-  statusRight: {
+  headerRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: LCD_SPACE.sm,
+    gap: 6,
+  },
+  gyroBtn: {
+    borderWidth: 1.5,
+    borderColor: LCD.screenInk,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  gyroBtnOn: {
+    backgroundColor: LCD.screenInk,
+  },
+  gyroText: {
+    fontFamily: MONO_FONT,
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    color: LCD.screenInk,
+  },
+  gyroTextOn: {
+    color: LCD.screenBg,
   },
   heartsRow: {
     flexDirection: 'row',
     gap: 3,
   },
-  winText: {
-    fontFamily: MONO_FONT,
-    fontSize: LCD_TYPE.xs,
-    fontWeight: '700',
-    color: LCD.screenInk,
-  },
   stage: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: LCD_SPACE.md,
+    overflow: 'hidden',
   },
   bubbleSlot: {
     height: 24,
@@ -305,8 +498,18 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: LCD.screenInk,
   },
+  gyroBubble: {
+    position: 'absolute',
+    top: -18,
+    alignSelf: 'center',
+    fontFamily: MONO_FONT,
+    fontSize: LCD_TYPE.md,
+    fontWeight: '700',
+    color: LCD.screenInk,
+  },
   spriteHolder: {
     paddingVertical: LCD_SPACE.sm,
+    alignItems: 'center',
   },
   groundLine: {
     width: '72%',
